@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useCallback, useImperativeHandle, forwardRef } from 'react'
 import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, RotateCw } from 'lucide-react'
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { useReaderStore } from '../../store/readerStore'
 import { useResponsiveBook } from '../../hooks/useResponsiveBook'
 import clsx from 'clsx'
@@ -23,22 +24,33 @@ const PDFRenderer = forwardRef<PDFRendererRef, Props>(
     const pdfRef = useRef<any>(null)
     const renderTasksRef = useRef<{ left?: any; right?: any }>({})
 
-    const [currentPage, setCurrentPage] = useState(initialPage)
+    const [currentPage, setCurrentPage] = useState(initialPage || 1)
     const [totalPages, setTotalPages] = useState(0)
     const [scale, setScale] = useState(1.0)
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState<string | null>(null)
     const [leftPageText, setLeftPageText] = useState('')
     const [rightPageText, setRightPageText] = useState('')
+    const [reloadKey, setReloadKey] = useState(0)
 
     const { theme, toggleControls } = useReaderStore()
+
+    const goTo = useCallback(
+      (page: number) => {
+        if (totalPages <= 0) return
+        const p = Math.min(totalPages, Math.max(1, page))
+        setCurrentPage(p)
+        onPageChange?.(p, totalPages)
+      },
+      [totalPages, onPageChange]
+    )
 
     const { isTwoPage, touchHandlers, containerWidthClass } = useResponsiveBook(
       () => goTo(currentPage - (isTwoPage ? 2 : 1)),
       () => goTo(currentPage + (isTwoPage ? 2 : 1))
     )
 
-    // Load PDF
+    // Load PDF with locally bundled worker
     useEffect(() => {
       let cancelled = false
 
@@ -48,32 +60,49 @@ const PDFRenderer = forwardRef<PDFRendererRef, Props>(
           setError(null)
 
           const pdfjsLib = await import('pdfjs-dist')
-          pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.mjs`
+          pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
 
-          const arrayBuffer = await file.arrayBuffer()
-          const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise
+          const arrayBuffer = await (typeof file.arrayBuffer === 'function'
+            ? file.arrayBuffer()
+            : new Response(file).arrayBuffer())
 
-          if (cancelled) return
+          if (arrayBuffer.byteLength === 0) {
+            throw new Error('The PDF file is empty (0 bytes).')
+          }
+
+          const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) })
+          const pdf = await loadingTask.promise
+
+          if (cancelled) {
+            void pdf.destroy()
+            return
+          }
 
           pdfRef.current = pdf
           setTotalPages(pdf.numPages)
-          const startP = Math.min(pdf.numPages, Math.max(1, initialPage))
+          const startP = Math.min(pdf.numPages, Math.max(1, initialPage || 1))
           setCurrentPage(startP)
           onPageChange?.(startP, pdf.numPages)
         } catch (e) {
-          if (!cancelled) setError('Failed to load PDF. The file may be password-protected or unsupported.')
+          if (!cancelled) {
+            const detail = e instanceof Error ? e.message : String(e)
+            setError(`Failed to load PDF: ${detail}`)
+          }
         } finally {
           if (!cancelled) setLoading(false)
         }
       }
 
-      loadPDF()
+      void loadPDF()
       return () => {
         cancelled = true
+        renderTasksRef.current.left?.cancel?.()
+        renderTasksRef.current.right?.cancel?.()
+        pdfRef.current?.destroy?.()
+        pdfRef.current = null
       }
-    }, [file])
+    }, [file, reloadKey])
 
-    // Render single canvas helper
     const renderCanvas = async (
       canvas: HTMLCanvasElement,
       pageNum: number,
@@ -86,8 +115,10 @@ const PDFRenderer = forwardRef<PDFRendererRef, Props>(
         }
 
         const page = await pdfRef.current.getPage(pageNum)
-        const viewport = page.getViewport({ scale: scale * 1.3 })
-        const ctx = canvas.getContext('2d')!
+        const dpr = Math.min(window.devicePixelRatio || 1, 2)
+        const viewport = page.getViewport({ scale: scale * 1.4 * dpr })
+        const ctx = canvas.getContext('2d')
+        if (!ctx) return ''
 
         canvas.width = viewport.width
         canvas.height = viewport.height
@@ -96,7 +127,6 @@ const PDFRenderer = forwardRef<PDFRendererRef, Props>(
         renderTasksRef.current[targetKey] = renderTask
         await renderTask.promise
 
-        // Extract text for TTS
         const textContent = await page.getTextContent()
         return textContent.items.map((item: any) => item.str).join(' ')
       } catch (e: any) {
@@ -108,22 +138,19 @@ const PDFRenderer = forwardRef<PDFRendererRef, Props>(
     }
 
     const renderPages = useCallback(async () => {
-      if (!pdfRef.current || loading) return
+      if (!pdfRef.current || loading || totalPages <= 0) return
 
-      // Left page
       if (leftCanvasRef.current && currentPage <= totalPages) {
         const text1 = await renderCanvas(leftCanvasRef.current, currentPage, 'left')
         setLeftPageText(text1)
       }
 
-      // Right page (if two-page spread)
       if (isTwoPage && rightCanvasRef.current) {
         const nextPageNum = currentPage + 1
         if (nextPageNum <= totalPages) {
           const text2 = await renderCanvas(rightCanvasRef.current, nextPageNum, 'right')
           setRightPageText(text2)
         } else {
-          // Clear right canvas if past last page
           const ctx = rightCanvasRef.current.getContext('2d')
           ctx?.clearRect(0, 0, rightCanvasRef.current.width, rightCanvasRef.current.height)
           setRightPageText('')
@@ -132,14 +159,8 @@ const PDFRenderer = forwardRef<PDFRendererRef, Props>(
     }, [currentPage, totalPages, isTwoPage, scale, loading])
 
     useEffect(() => {
-      renderPages()
+      void renderPages()
     }, [renderPages])
-
-    const goTo = (page: number) => {
-      const p = Math.min(totalPages, Math.max(1, page))
-      setCurrentPage(p)
-      onPageChange?.(p, totalPages)
-    }
 
     // Keyboard navigation
     useEffect(() => {
@@ -153,9 +174,8 @@ const PDFRenderer = forwardRef<PDFRendererRef, Props>(
       }
       window.addEventListener('keydown', handler)
       return () => window.removeEventListener('keydown', handler)
-    }, [currentPage, totalPages, isTwoPage])
+    }, [currentPage, isTwoPage, goTo])
 
-    // Imperative methods for TTS & Search
     useImperativeHandle(ref, () => ({
       getTextForTts: () => `${leftPageText} ${rightPageText}`,
       searchInBook: async (query: string) => {
@@ -185,11 +205,15 @@ const PDFRenderer = forwardRef<PDFRendererRef, Props>(
 
     if (error) {
       return (
-        <div className="flex items-center justify-center h-full text-red-400 p-8 text-center">
-          <div>
-            <p className="text-4xl mb-4">⚠️</p>
-            <p>{error}</p>
-          </div>
+        <div className="flex flex-col items-center justify-center h-full text-red-300 p-8 text-center gap-4">
+          <p className="text-4xl">⚠️</p>
+          <p className="max-w-md text-sm">{error}</p>
+          <button
+            onClick={() => setReloadKey((k) => k + 1)}
+            className="btn-primary text-xs"
+          >
+            Retry Loading PDF
+          </button>
         </div>
       )
     }
@@ -215,7 +239,7 @@ const PDFRenderer = forwardRef<PDFRendererRef, Props>(
         {/* Apple Books Open Spread Container */}
         <div
           className={clsx(
-            'w-full h-full max-h-[96vh] flex items-center justify-center rounded-2xl shadow-2xl overflow-hidden transition-all duration-300 relative',
+            'w-full flex-1 min-h-0 max-h-[96vh] flex items-center justify-center rounded-2xl shadow-2xl overflow-hidden transition-all duration-300 relative',
             containerWidthClass,
             isTwoPage && 'book-spine-crease'
           )}
@@ -227,26 +251,26 @@ const PDFRenderer = forwardRef<PDFRendererRef, Props>(
           onClick={toggleControls}
         >
           {/* Left Page Canvas */}
-          <div className="flex-1 flex flex-col items-center justify-center h-full p-2 sm:p-4 relative overflow-hidden book-left-page-shadow">
+          <div className="flex-1 min-w-0 min-h-0 flex flex-col items-center justify-center h-full p-2 sm:p-4 relative overflow-hidden book-left-page-shadow">
             <canvas
               ref={leftCanvasRef}
-              className="max-h-[92vh] max-w-full object-contain rounded-lg shadow-md page-transition-active"
+              className="w-auto h-auto max-w-full max-h-full rounded-lg shadow-md page-transition-active"
             />
-            <div className="absolute bottom-2 left-4 text-[10px] opacity-40 font-mono">
+            <div className="absolute bottom-2 left-4 text-[10px] opacity-50 font-mono">
               Page {currentPage} of {totalPages}
             </div>
           </div>
 
           {/* Right Page Canvas (2-page spread) */}
           {isTwoPage && (
-            <div className="flex-1 flex flex-col items-center justify-center h-full p-2 sm:p-4 relative overflow-hidden book-right-page-shadow border-l border-black/5 dark:border-white/5">
+            <div className="flex-1 min-w-0 min-h-0 flex flex-col items-center justify-center h-full p-2 sm:p-4 relative overflow-hidden book-right-page-shadow border-l border-black/5 dark:border-white/5">
               {currentPage + 1 <= totalPages ? (
                 <>
                   <canvas
                     ref={rightCanvasRef}
-                    className="max-h-[92vh] max-w-full object-contain rounded-lg shadow-md page-transition-active"
+                    className="w-auto h-auto max-w-full max-h-full rounded-lg shadow-md page-transition-active"
                   />
-                  <div className="absolute bottom-2 right-4 text-[10px] opacity-40 font-mono">
+                  <div className="absolute bottom-2 right-4 text-[10px] opacity-50 font-mono">
                     Page {currentPage + 1} of {totalPages}
                   </div>
                 </>
@@ -259,7 +283,7 @@ const PDFRenderer = forwardRef<PDFRendererRef, Props>(
           )}
         </div>
 
-        {/* Zoom Controls (subtle floating pill) */}
+        {/* Zoom Controls */}
         <div className="absolute bottom-4 right-4 z-20 flex items-center gap-1 bg-black/60 backdrop-blur-md px-2 py-1 rounded-xl border border-white/10 text-white/80">
           <button
             onClick={() => setScale((s) => Math.max(0.6, s - 0.2))}

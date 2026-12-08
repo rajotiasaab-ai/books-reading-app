@@ -493,7 +493,11 @@ export default function Viewer() {
               <li key={item.id}>
                 <button
                   onClick={() => {
-                    rendererRef.current?.goToPage?.(Number(item.id) || 1)
+                    if (rendererRef.current?.goToHref && item.href) {
+                      rendererRef.current.goToHref(item.href)
+                    } else {
+                      rendererRef.current?.goToPage?.(Number(item.id) || 1)
+                    }
                     setShowTocDrawer(false)
                   }}
                   className="w-full text-left text-sm text-gray-300 hover:text-white hover:bg-gray-800/80 p-2.5 rounded-xl transition-colors line-clamp-1"

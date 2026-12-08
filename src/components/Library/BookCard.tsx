@@ -2,6 +2,7 @@ import { Trash2, BookOpen, Clock, Bookmark, ArrowUpRight } from 'lucide-react'
 import clsx from 'clsx'
 import type { BookMeta } from '../../store/libraryStore'
 import { formatFileSize, getFormatColor } from '../../utils/fileDetection'
+import CoverImage, { getCoverGradient } from './CoverImage'
 
 interface Props {
   book: BookMeta
@@ -19,19 +20,6 @@ function formatTime(ts?: number) {
   if (diffDays === 1) return 'Yesterday'
   if (diffDays < 7) return `${diffDays}d ago`
   return d.toLocaleDateString()
-}
-
-// Generates warm, aesthetic book cover gradients like Apple Books
-function getCoverGradient(id: string) {
-  const hash = id.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0)
-  const palettes = [
-    'from-amber-900/90 via-amber-950 to-stone-950',
-    'from-stone-800 via-stone-900 to-black',
-    'from-emerald-950 via-teal-950 to-stone-950',
-    'from-blue-950 via-indigo-950 to-slate-950',
-    'from-rose-950 via-red-950 to-stone-950',
-  ]
-  return palettes[hash % palettes.length]
 }
 
 export default function BookCard({ book, viewMode, onOpen, onRemove }: Props) {
@@ -120,26 +108,19 @@ export default function BookCard({ book, viewMode, onOpen, onRemove }: Props) {
       {/* 3D Book Cover */}
       <div className="relative aspect-[2/3] rounded-2xl overflow-hidden shadow-xl group-hover:shadow-2xl group-hover:shadow-amber-500/10 transition-all duration-300 group-hover:-translate-y-1.5 border border-white/10">
           {/* Cover Background */}
-          <div
-            className={clsx(
-              'w-full h-full bg-gradient-to-br flex flex-col justify-between p-4 relative',
-              coverGradient
-            )}
-          >
-            {book.coverUrl && (
-              <img
-                src={book.coverUrl}
-                alt={book.name}
-                loading="lazy"
-                className="absolute inset-0 w-full h-full object-cover"
-              />
-            )}
+          <div className="w-full h-full relative">
+            <CoverImage
+              src={book.coverUrl}
+              title={book.name}
+              author={book.author}
+              id={book.id}
+            />
             {/* Realistic Physical Book Spine Crease & Shadow */}
-            <div className="absolute inset-y-0 left-0 w-3 bg-gradient-to-r from-black/50 via-black/20 to-transparent border-r border-white/10 z-10" />
-            <div className="absolute inset-y-0 right-0 w-1.5 bg-gradient-to-l from-black/40 to-transparent z-10" />
+            <div className="absolute inset-y-0 left-0 w-3 bg-gradient-to-r from-black/50 via-black/20 to-transparent border-r border-white/10 z-10 pointer-events-none" />
+            <div className="absolute inset-y-0 right-0 w-1.5 bg-gradient-to-l from-black/40 to-transparent z-10 pointer-events-none" />
 
             {/* Top badge */}
-            <div className="flex items-center justify-between z-10 pl-1.5">
+            <div className="absolute top-3 left-4 right-3 flex items-center justify-between z-10">
               {formatBadge}
               <button
                 onClick={(e) => {
@@ -154,18 +135,8 @@ export default function BookCard({ book, viewMode, onOpen, onRemove }: Props) {
               </button>
             </div>
 
-            {/* Center Book Art / Embossed Title (when no cover image) */}
-            {!book.coverUrl && (
-              <div className="my-auto text-center px-2 z-10 pl-3">
-                <BookOpen className="w-10 h-10 mx-auto text-amber-400/40 mb-2 group-hover:scale-110 transition-transform" />
-                <h3 className="text-white font-serif font-bold text-sm line-clamp-3 leading-snug drop-shadow-md">
-                  {book.name}
-                </h3>
-              </div>
-            )}
-
           {/* Bottom Progress Ribbon */}
-          <div className="z-10 pl-1.5">
+          <div className="absolute bottom-3 left-4 right-3 z-10">
             {book.progress > 0 ? (
               <div>
                 <div className="flex items-center justify-between text-[11px] text-amber-400/90 font-mono mb-1">

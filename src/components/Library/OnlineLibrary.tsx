@@ -22,6 +22,7 @@ import {
   type ApiSourceId,
   type OnlineBookItem,
 } from '../../utils/onlineApis'
+import CoverImage from './CoverImage'
 import clsx from 'clsx'
 
 const API_SOURCES: {
@@ -35,7 +36,7 @@ const API_SOURCES: {
     id: 'gutenberg',
     name: 'Project Gutenberg',
     badge: '70k+ EPUBs',
-    description: 'Classic literature & novels via Gutendex API',
+    description: 'Classic literature & novels via Gutendex + mirrors',
     icon: <BookOpen className="w-4 h-4" />,
   },
   {
@@ -98,7 +99,14 @@ export default function OnlineLibrary() {
       setLoading(true)
       setError(null)
       try {
-        const res = await searchOnlineCatalog(source, submittedQuery, topic, page, signal)
+        const res = await searchOnlineCatalog(
+          source,
+          submittedQuery,
+          topic,
+          page,
+          signal,
+          reloadNonce > 0
+        )
         if (signal.aborted) return
         setResults(res.items)
         setTotalCount(res.totalCount)
@@ -108,7 +116,7 @@ export default function OnlineLibrary() {
         if (signal.aborted) return
         const msg =
           err instanceof Error && err.name === 'AbortError'
-            ? `${activeSourceInfo.name} timed out after 12s. Try switching to another API tab above or click Retry.`
+            ? `${activeSourceInfo.name} timed out. Try switching to another API tab above or click Retry.`
             : `Could not reach ${activeSourceInfo.name}. Try switching API tabs above or click Retry.`
         setError(msg)
         setResults([])
@@ -227,7 +235,12 @@ export default function OnlineLibrary() {
               )}
             >
               <div className="flex items-center justify-between w-full mb-1.5">
-                <span className={clsx('p-1.5 rounded-lg', active ? 'bg-amber-500 text-gray-950' : 'bg-gray-800 text-amber-400')}>
+                <span
+                  className={clsx(
+                    'p-1.5 rounded-lg',
+                    active ? 'bg-amber-500 text-gray-950' : 'bg-gray-800 text-amber-400'
+                  )}
+                >
                   {api.icon}
                 </span>
                 <span
@@ -261,7 +274,7 @@ export default function OnlineLibrary() {
               Browse & Read Free Online Books
             </h2>
             <p className="text-xs sm:text-sm text-gray-400 mt-1">
-              {activeSourceInfo.description}. Tap any book to download into your bookshelf and open immediately.
+              {activeSourceInfo.description}. Tap any book to open it in the viewer or save it to your device.
             </p>
           </div>
 
@@ -352,21 +365,12 @@ export default function OnlineLibrary() {
                   className="group flex flex-col cursor-pointer"
                 >
                   <div className="relative aspect-[2/3] rounded-2xl overflow-hidden shadow-xl group-hover:shadow-2xl group-hover:shadow-amber-500/10 transition-all duration-300 group-hover:-translate-y-1.5 border border-white/10 bg-gradient-to-br from-stone-800 via-stone-900 to-black">
-                    {item.coverUrl ? (
-                      <img
-                        src={item.coverUrl}
-                        alt={item.title}
-                        loading="lazy"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center">
-                        <BookOpen className="w-10 h-10 text-amber-400/40 mb-2" />
-                        <span className="text-xs font-serif text-white line-clamp-3">
-                          {item.title}
-                        </span>
-                      </div>
-                    )}
+                    <CoverImage
+                      src={item.coverUrl}
+                      title={item.title}
+                      author={item.author}
+                      id={item.uid}
+                    />
 
                     {/* Spine shadow overlay */}
                     <div className="absolute inset-y-0 left-0 w-3 bg-gradient-to-r from-black/50 via-black/20 to-transparent pointer-events-none" />

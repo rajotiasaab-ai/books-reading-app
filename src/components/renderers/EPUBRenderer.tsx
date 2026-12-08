@@ -8,6 +8,7 @@ export interface EPUBRendererRef {
   getTextForTts: () => string
   searchInBook: (query: string) => Promise<{ page: number; snippet: string }[]>
   goToPage: (page: number) => void
+  goToHref: (href: string) => void
   getToc: () => TocItem[]
 }
 
@@ -36,6 +37,7 @@ const EPUBRenderer = forwardRef<EPUBRendererRef, Props>(
     const [showToc, setShowToc] = useState(false)
     const [currentPage, setCurrentPage] = useState(1)
     const [totalPages, setTotalPages] = useState(1)
+    const [reloadKey, setReloadKey] = useState(0)
 
     const prevPage = useCallback(() => renditionRef.current?.prev(), [])
     const nextPage = useCallback(() => renditionRef.current?.next(), [])
@@ -45,62 +47,72 @@ const EPUBRenderer = forwardRef<EPUBRendererRef, Props>(
       nextPage
     )
 
-    // Load EPUB
+    const isTwoPageRef = useRef(isTwoPage)
+    isTwoPageRef.current = isTwoPage
+    const themeRef = useRef(theme)
+    themeRef.current = theme
+
     useEffect(() => {
-      if (!viewerRef.current) return
+      const container = viewerRef.current
+      if (!container) return
       let cancelled = false
 
       async function loadEpub() {
         try {
           setLoading(true)
           setError(null)
+          container!.innerHTML = ''
 
-          const epubjs = (await import('epubjs')).default
-          const arrayBuffer = await file.arrayBuffer()
+          const mod = await import('epubjs')
+          const ePub: any = (mod as any).default?.default ?? (mod as any).default ?? mod
+          if (typeof ePub !== 'function') {
+            throw new Error('EPUB engine failed to initialize.')
+          }
 
-          const book = epubjs(arrayBuffer)
+          const arrayBuffer = await (typeof file.arrayBuffer === 'function'
+            ? file.arrayBuffer()
+            : new Response(file).arrayBuffer())
+
+          if (arrayBuffer.byteLength === 0) {
+            throw new Error('The EPUB file is empty (0 bytes).')
+          }
+
+          const book = ePub()
           bookRef.current = book
+          await book.open(arrayBuffer, 'binary')
+          if (cancelled) {
+            book.destroy?.()
+            return
+          }
 
-          const rendition = book.renderTo(viewerRef.current!, {
+          const rendition = book.renderTo(container!, {
             width: '100%',
             height: '100%',
             flow: 'paginated',
-            spread: isTwoPage ? 'auto' : 'none',
+            spread: isTwoPageRef.current ? 'auto' : 'none',
           })
           renditionRef.current = rendition
 
-          await book.ready
-          if (cancelled) return
-
           // Register Apple Books themes
           rendition.themes.register('light', {
-            body: { background: '#ffffff', color: '#1c1c1e', padding: '0 24px' },
+            body: { background: '#ffffff', color: '#1c1c1e', padding: '0 20px' },
           })
           rendition.themes.register('sepia', {
-            body: { background: '#fbf0d9', color: '#3d2b1f', padding: '0 24px' },
+            body: { background: '#fbf0d9', color: '#3d2b1f', padding: '0 20px' },
           })
           rendition.themes.register('slate', {
-            body: { background: '#242426', color: '#e5e5ea', padding: '0 24px' },
+            body: { background: '#242426', color: '#e5e5ea', padding: '0 20px' },
           })
           rendition.themes.register('dark', {
-            body: { background: '#000000', color: '#d1d1d6', padding: '0 24px' },
+            body: { background: '#000000', color: '#d1d1d6', padding: '0 20px' },
+          })
+          rendition.themes.select(themeRef.current)
+
+          // Tapping inside the EPUB iframe toggles Apple Books toolbars
+          rendition.on('click', () => {
+            toggleControls()
           })
 
-          rendition.themes.select(theme)
-
-          // Load navigation / TOC
-          const navigation = await book.loaded.navigation
-          if (navigation?.toc) {
-            const parsedToc = navigation.toc.map((item: any) => ({
-              id: item.id ?? item.href,
-              label: item.label?.trim() ?? item.href,
-              href: item.href,
-            }))
-            setToc(parsedToc)
-            onTocLoaded?.(parsedToc)
-          }
-
-          // Handle location changes
           rendition.on('locationChanged', (loc: any) => {
             const total =
               (book.spine as any)?.spineItems?.length ??
@@ -114,21 +126,58 @@ const EPUBRenderer = forwardRef<EPUBRendererRef, Props>(
           })
 
           await rendition.display()
+          if (cancelled) return
+
+          // Load TOC without blocking initial display
+          void Promise.resolve(book.loaded?.navigation).then((navigation: any) => {
+            if (cancelled || !navigation?.toc) return
+            const parsedToc = navigation.toc.map((item: any) => ({
+              id: item.id ?? item.href,
+              label: item.label?.trim() ?? item.href,
+              href: item.href,
+            }))
+            setToc(parsedToc)
+            onTocLoaded?.(parsedToc)
+          })
+
           setLoading(false)
         } catch (e) {
           if (!cancelled) {
-            setError('Failed to load EPUB. The file may be corrupted.')
+            const detail = e instanceof Error ? e.message : String(e)
+            setError(`Failed to open EPUB: ${detail}`)
             setLoading(false)
           }
         }
       }
 
-      loadEpub()
+      void loadEpub()
       return () => {
         cancelled = true
-        bookRef.current?.destroy()
+        try {
+          renditionRef.current?.destroy?.()
+        } catch {
+          // ignore
+        }
+        try {
+          bookRef.current?.destroy?.()
+        } catch {
+          // ignore
+        }
+        renditionRef.current = null
+        bookRef.current = null
+        if (container) container.innerHTML = ''
       }
-    }, [file, isTwoPage])
+    }, [file, reloadKey])
+
+    // Dynamically update 2-page vs single-page spread without reloading book
+    useEffect(() => {
+      try {
+        renditionRef.current?.spread?.(isTwoPage ? 'auto' : 'none')
+        renditionRef.current?.resize?.()
+      } catch {
+        // ignore resize errors while loading
+      }
+    }, [isTwoPage, containerWidthClass])
 
     // Update typography settings dynamically
     useEffect(() => {
@@ -146,10 +195,10 @@ const EPUBRenderer = forwardRef<EPUBRendererRef, Props>(
       renditionRef.current.themes.override('font-family', fontFamilies[fontFamily])
     }, [theme, fontSize, lineHeight, fontFamily])
 
-    const goToHref = (href: string) => {
-      renditionRef.current?.display(href)
+    const goToHref = useCallback((href: string) => {
+      void renditionRef.current?.display(href)
       setShowToc(false)
-    }
+    }, [])
 
     // Keyboard navigation
     useEffect(() => {
@@ -162,7 +211,6 @@ const EPUBRenderer = forwardRef<EPUBRendererRef, Props>(
       return () => window.removeEventListener('keydown', handler)
     }, [prevPage, nextPage])
 
-    // Imperative methods for Viewer
     useImperativeHandle(ref, () => ({
       getTextForTts: () => {
         try {
@@ -201,20 +249,25 @@ const EPUBRenderer = forwardRef<EPUBRendererRef, Props>(
         return matches
       },
       goToPage: (page: number) => {
-        const spine = (bookRef.current.spine as any)?.spineItems || []
+        const spine = (bookRef.current?.spine as any)?.spineItems || []
         const item = spine[page - 1]
-        if (item?.href) renditionRef.current?.display(item.href)
+        if (item?.href) void renditionRef.current?.display(item.href)
       },
+      goToHref,
       getToc: () => toc,
     }))
 
     if (error) {
       return (
-        <div className="flex items-center justify-center h-full text-red-400 p-8 text-center">
-          <div>
-            <p className="text-4xl mb-4">⚠️</p>
-            <p>{error}</p>
-          </div>
+        <div className="flex flex-col items-center justify-center h-full text-red-300 p-8 text-center gap-4">
+          <p className="text-4xl">⚠️</p>
+          <p className="max-w-md text-sm">{error}</p>
+          <button
+            onClick={() => setReloadKey((k) => k + 1)}
+            className="btn-primary text-xs"
+          >
+            Retry Opening EPUB
+          </button>
         </div>
       )
     }
@@ -222,7 +275,7 @@ const EPUBRenderer = forwardRef<EPUBRendererRef, Props>(
     return (
       <div
         className={clsx(
-          'w-full h-full flex items-center justify-center p-2 sm:p-4 md:p-6 overflow-hidden select-none relative',
+          'w-full h-full flex flex-col items-center justify-center p-2 sm:p-4 md:p-6 overflow-hidden select-none relative',
           `theme-${theme}`
         )}
         style={{ backgroundColor: 'var(--app-backdrop)' }}
@@ -231,7 +284,7 @@ const EPUBRenderer = forwardRef<EPUBRendererRef, Props>(
         {/* Apple Books Open Spread Container */}
         <div
           className={clsx(
-            'w-full h-full max-h-[96vh] flex rounded-2xl shadow-2xl overflow-hidden transition-all duration-300 relative',
+            'w-full flex-1 min-h-0 max-h-[96vh] flex flex-col rounded-2xl shadow-2xl overflow-hidden transition-all duration-300 relative',
             containerWidthClass,
             isTwoPage && 'book-spine-crease'
           )}
@@ -240,7 +293,6 @@ const EPUBRenderer = forwardRef<EPUBRendererRef, Props>(
             boxShadow: 'var(--book-shadow)',
             border: '1px solid var(--book-border)',
           }}
-          onClick={toggleControls}
         >
           {loading && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-amber-500 bg-black/10 backdrop-blur-sm z-30">
@@ -249,8 +301,11 @@ const EPUBRenderer = forwardRef<EPUBRendererRef, Props>(
             </div>
           )}
 
-          {/* Viewer inner container */}
-          <div ref={viewerRef} className="w-full h-full page-transition-active" />
+          {/* Viewer inner container with guaranteed non-zero flex height */}
+          <div
+            ref={viewerRef}
+            className="w-full flex-1 min-h-0 h-full page-transition-active"
+          />
         </div>
 
         {/* Quick TOC Drawer */}
@@ -285,7 +340,7 @@ const EPUBRenderer = forwardRef<EPUBRendererRef, Props>(
         {/* Floating Page Navigation */}
         <button
           onClick={prevPage}
-          disabled={currentPage <= 1}
+          disabled={currentPage <= 1 && !renditionRef.current}
           className="absolute left-2 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/40 hover:bg-black/70 text-white/80 hover:text-white backdrop-blur-md transition-all disabled:opacity-0 active:scale-90 z-20 shadow-lg"
           aria-label="Previous Page"
         >
@@ -294,7 +349,7 @@ const EPUBRenderer = forwardRef<EPUBRendererRef, Props>(
 
         <button
           onClick={nextPage}
-          disabled={currentPage >= totalPages}
+          disabled={totalPages > 1 && currentPage >= totalPages}
           className="absolute right-2 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/40 hover:bg-black/70 text-white/80 hover:text-white backdrop-blur-md transition-all disabled:opacity-0 active:scale-90 z-20 shadow-lg"
           aria-label="Next Page"
         >

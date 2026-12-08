@@ -27,6 +27,11 @@ export interface DownloadedBook {
   author?: string
 }
 
+// In-memory caches to make switching tabs/pages instant (0ms)
+const catalogCache = new Map<string, SearchPageResult>()
+const archiveMetaCache = new Map<string, ArchiveFileEntry[]>()
+let gutenbergPrimaryDown = false
+
 async function fetchViaProxy(
   targetUrl: string,
   signal?: AbortSignal,
@@ -75,6 +80,15 @@ function encodeArchivePath(name: string): string {
     .join('/')
 }
 
+function rewriteGutenbergCover(url?: string): string | undefined {
+  if (!url) return undefined
+  // Rewrite www.gutenberg.org/cache/... -> gutenberg.pglaf.org/cache/... (bypasses 503 maintenance)
+  if (url.includes('www.gutenberg.org/cache/')) {
+    return url.replace('https://www.gutenberg.org/cache/', 'https://gutenberg.pglaf.org/cache/')
+  }
+  return url
+}
+
 async function tryFetchBookBinary(
   url: string,
   expectedFormat: BookFormat,
@@ -84,7 +98,6 @@ async function tryFetchBookBinary(
     const res = await fetchViaProxy(url, undefined, timeoutMs)
     if (!res.ok) return null
     const ct = (res.headers.get('content-type') || '').toLowerCase()
-    // Reject HTML maintenance/error pages when expecting binary EPUB/PDF/TXT
     if (expectedFormat !== 'html' && ct.includes('text/html')) {
       return null
     }
@@ -97,7 +110,7 @@ async function tryFetchBookBinary(
 }
 
 // ============================================================================
-// 1. PROJECT GUTENBERG (GUTENDEX + PGLAF MIRROR + ARCHIVE GUTENBERG FALLBACK)
+// 1. PROJECT GUTENBERG (GUTENDEX + PGLAF MIRROR + FAST ARCHIVE FALLBACK)
 // ============================================================================
 interface GutendexBook {
   id: number
@@ -146,7 +159,7 @@ async function searchGutenberg(
     const data = await fetchJsonViaProxy<GutendexResponse>(
       `https://gutendex.com/books?${params.toString()}`,
       signal,
-      12000
+      10000
     )
 
     return {
@@ -157,7 +170,7 @@ async function searchGutenberg(
           source: 'gutenberg',
           title: b.title,
           author: b.authors?.[0]?.name?.replace(/,\s*/g, ' ').trim() || 'Unknown Author',
-          coverUrl: b.formats?.['image/jpeg'],
+          coverUrl: rewriteGutenbergCover(b.formats?.['image/jpeg']),
           formatHint: picked?.format.toUpperCase() || 'EPUB',
           subtitle: `${(b.download_count || 0).toLocaleString()} reads`,
           payload: b as unknown as Record<string, unknown>,
@@ -169,7 +182,6 @@ async function searchGutenberg(
     }
   } catch (err) {
     if (signal?.aborted) throw err
-    // Fallback to Internet Archive's Project Gutenberg collection mirror if Gutendex is down
     return searchArchive(query, topic, page, signal, 'collection:gutenberg')
   }
 }
@@ -183,84 +195,100 @@ async function downloadGutenbergMirrored(
 ): Promise<DownloadedBook> {
   const numId = String(id).trim()
 
-  // 1. Try Gutenberg PGLAF mirror + primary Gutenberg URLs (short timeout so fallback is fast)
-  const candidates: { url: string; format: BookFormat; mime: string }[] = [
-    {
-      url: `https://gutenberg.pglaf.org/cache/epub/${numId}/pg${numId}-images-3.epub`,
-      format: 'epub',
-      mime: 'application/epub+zip',
-    },
-    {
-      url: `https://gutenberg.pglaf.org/cache/epub/${numId}/pg${numId}-images.epub`,
-      format: 'epub',
-      mime: 'application/epub+zip',
-    },
-    {
-      url: `https://gutenberg.pglaf.org/cache/epub/${numId}/pg${numId}.txt`,
-      format: 'txt',
-      mime: 'text/plain',
-    },
-  ]
-
-  if (formats) {
-    const picked = pickGutenbergFormat(formats)
-    if (picked) {
-      candidates.push(picked)
+  // Try PGLAF mirror once with a short 3.5s timeout unless already known down this session
+  if (!gutenbergPrimaryDown) {
+    const primaryCandidates: { url: string; format: BookFormat; mime: string }[] = [
+      {
+        url: `https://gutenberg.pglaf.org/cache/epub/${numId}/pg${numId}-images-3.epub`,
+        format: 'epub',
+        mime: 'application/epub+zip',
+      },
+      {
+        url: `https://gutenberg.pglaf.org/cache/epub/${numId}/pg${numId}-images.epub`,
+        format: 'epub',
+        mime: 'application/epub+zip',
+      },
+    ]
+    if (formats) {
+      const picked = pickGutenbergFormat(formats)
+      if (picked) primaryCandidates.push(picked)
     }
-  }
 
-  for (const c of candidates) {
-    const blob = await tryFetchBookBinary(c.url, c.format, 6000)
-    if (blob) {
+    const firstBlob = await tryFetchBookBinary(
+      primaryCandidates[0].url,
+      primaryCandidates[0].format,
+      3500
+    )
+    if (firstBlob) {
       return {
-        file: new File([blob], makeSafeFilename(title, c.format), { type: c.mime }),
-        format: c.format,
+        file: new File([firstBlob], makeSafeFilename(title, primaryCandidates[0].format), {
+          type: primaryCandidates[0].mime,
+        }),
+        format: primaryCandidates[0].format,
         coverUrl,
         author,
       }
     }
+
+    // Try second candidate quickly, else mark primary mirror slow/down so subsequent books skip straight to Archive
+    const second = primaryCandidates[1]
+    const secondBlob = await tryFetchBookBinary(second.url, second.format, 3500)
+    if (secondBlob) {
+      return {
+        file: new File([secondBlob], makeSafeFilename(title, second.format), {
+          type: second.mime,
+        }),
+        format: second.format,
+        coverUrl,
+        author,
+      }
+    }
+
+    gutenbergPrimaryDown = true
   }
 
-  // 2. Reliable fallback: Internet Archive's Project Gutenberg mirror!
+  // Fast Internet Archive Gutenberg mirror lookup (~1.5s)
   const padded5 = numId.padStart(5, '0')
   const cleanTitle = title.split(/[;:(]/)[0].replace(/"/g, '').trim()
-  const searchQueries = [
-    `collection:gutenberg AND identifier:*${padded5}gut`,
-    ...(cleanTitle ? [`collection:gutenberg AND title:"${cleanTitle}"`] : []),
-  ]
+  const combinedQuery = cleanTitle
+    ? `collection:gutenberg AND (identifier:*${padded5}gut OR title:"${cleanTitle}")`
+    : `collection:gutenberg AND identifier:*${padded5}gut`
 
-  for (const q of searchQueries) {
+  const params = new URLSearchParams({
+    q: combinedQuery,
+    wt: 'json',
+    rows: '4',
+    output: 'json',
+  })
+  params.append('fl[]', 'identifier')
+  params.append('fl[]', 'title')
+  params.append('sort[]', 'downloads desc')
+
+  const data = await fetchJsonViaProxy<ArchiveSearchResponse>(
+    `https://archive.org/advancedsearch.php?${params.toString()}`,
+    undefined,
+    12000
+  )
+
+  const docs = data.response?.docs || []
+  // Prefer exact ID match first
+  const sortedDocs = [...docs].sort((a, b) => {
+    const aExact = a.identifier.includes(`${padded5}gut`) ? 0 : 1
+    const bExact = b.identifier.includes(`${padded5}gut`) ? 0 : 1
+    return aExact - bExact
+  })
+
+  for (const doc of sortedDocs) {
     try {
-      const params = new URLSearchParams({
-        q,
-        wt: 'json',
-        rows: '3',
-        output: 'json',
-      })
-      params.append('fl[]', 'identifier')
-      params.append('fl[]', 'title')
-      params.append('sort[]', 'downloads desc')
-
-      const data = await fetchJsonViaProxy<ArchiveSearchResponse>(
-        `https://archive.org/advancedsearch.php?${params.toString()}`,
-        undefined,
-        12000
-      )
-      for (const doc of data.response?.docs || []) {
-        try {
-          const book = await downloadArchiveItem(doc.identifier, title, author)
-          return { ...book, coverUrl: coverUrl || book.coverUrl }
-        } catch {
-          // try next matching mirror item
-        }
-      }
+      const book = await downloadArchiveItem(doc.identifier, title, author)
+      return { ...book, coverUrl: coverUrl || book.coverUrl }
     } catch {
-      // try next search query
+      // try next match
     }
   }
 
   throw new Error(
-    'Project Gutenberg servers are temporarily in maintenance and no mirror edition matched this title.'
+    'Project Gutenberg is temporarily in maintenance and no mirror edition matched this title.'
   )
 }
 
@@ -268,14 +296,14 @@ async function downloadGutenbergById(id: string | number): Promise<DownloadedBoo
   const data = await fetchJsonViaProxy<GutendexBook>(
     `https://gutendex.com/books/${id}`,
     undefined,
-    10000
+    8000
   )
   const author = data.authors?.[0]?.name?.replace(/,\s*/g, ' ').trim()
   return downloadGutenbergMirrored(
     data.id,
     data.title,
     author,
-    data.formats?.['image/jpeg'],
+    rewriteGutenbergCover(data.formats?.['image/jpeg']),
     data.formats
   )
 }
@@ -366,17 +394,26 @@ async function searchArchive(
   }
 }
 
+async function getArchiveFiles(identifier: string): Promise<ArchiveFileEntry[]> {
+  const cached = archiveMetaCache.get(identifier)
+  if (cached) return cached
+
+  const meta = await fetchJsonViaProxy<{ result?: ArchiveFileEntry[] }>(
+    `https://archive.org/metadata/${encodeURIComponent(identifier)}/files`,
+    undefined,
+    12000
+  )
+  const files = meta.result || []
+  archiveMetaCache.set(identifier, files)
+  return files
+}
+
 async function downloadArchiveItem(
   identifier: string,
   title: string,
   author?: string
 ): Promise<DownloadedBook> {
-  const meta = await fetchJsonViaProxy<{ result?: ArchiveFileEntry[] }>(
-    `https://archive.org/metadata/${encodeURIComponent(identifier)}/files`,
-    undefined,
-    15000
-  )
-  const files = meta.result || []
+  const files = await getArchiveFiles(identifier)
 
   const maxBytes = 25 * 1024 * 1024
   const eligible = files.filter((f) => {
@@ -393,7 +430,6 @@ async function downloadArchiveItem(
     !f.name.toLowerCase().endsWith('_meta.txt') &&
     !f.name.toLowerCase().endsWith('_djvu.txt')
 
-  // Build ordered list of candidates (prefer original clean files before OCR derivatives)
   const ordered: { entry: ArchiveFileEntry; format: BookFormat; mime: string }[] = []
   const pushUnique = (entry: ArchiveFileEntry | undefined, format: BookFormat, mime: string) => {
     if (entry && !ordered.some((o) => o.entry.name === entry.name)) {
@@ -443,7 +479,7 @@ async function downloadArchiveItem(
 }
 
 // ============================================================================
-// 3. OPEN LIBRARY (PUBLIC FULL-TEXT CATALOG)
+// 3. OPEN LIBRARY (FAST SUBJECTS BROWSE ~3s + SLIM SEARCH)
 // ============================================================================
 interface OpenLibraryDoc {
   key: string
@@ -456,9 +492,28 @@ interface OpenLibraryDoc {
   id_project_gutenberg?: string[]
 }
 
-interface OpenLibraryResponse {
+interface OpenLibrarySearchResponse {
   numFound: number
   docs: OpenLibraryDoc[]
+}
+
+interface OpenLibrarySubjectWork {
+  key: string
+  title: string
+  cover_id?: number
+  first_publish_year?: number
+  authors?: { name: string }[]
+  ia?: string | string[]
+  lending_identifier?: string
+  availability?: {
+    status?: string
+    identifier?: string
+  }
+}
+
+interface OpenLibrarySubjectsResponse {
+  work_count: number
+  works: OpenLibrarySubjectWork[]
 }
 
 async function searchOpenLibrary(
@@ -467,7 +522,46 @@ async function searchOpenLibrary(
   page: number,
   signal?: AbortSignal
 ): Promise<SearchPageResult> {
-  const q = [query.trim(), topic].filter(Boolean).join(' ') || 'classic'
+  // Fast subjects API (~3s) when browsing topics/default without a search keyword
+  if (!query.trim()) {
+    const subjectSlug = (topic || 'classic').toLowerCase().replace(/\s+/g, '_')
+    const offset = (page - 1) * 16
+    const data = await fetchJsonViaProxy<OpenLibrarySubjectsResponse>(
+      `https://openlibrary.org/subjects/${encodeURIComponent(subjectSlug)}.json?ebooks=true&limit=16&offset=${offset}`,
+      signal,
+      15000
+    )
+
+    const works = data.works || []
+    return {
+      items: works.map((w) => {
+        const iaArr = Array.isArray(w.ia) ? w.ia : w.ia ? [w.ia] : []
+        return {
+          uid: `openlibrary-${w.key.replace(/\//g, '_')}`,
+          source: 'openlibrary',
+          title: w.title,
+          author: w.authors?.[0]?.name || 'Unknown Author',
+          coverUrl: w.cover_id ? `https://covers.openlibrary.org/b/id/${w.cover_id}-M.jpg` : undefined,
+          formatHint: 'PDF / EPUB',
+          subtitle: w.first_publish_year ? `Published ${w.first_publish_year}` : 'Public Domain',
+          payload: {
+            key: w.key,
+            title: w.title,
+            author_name: w.authors?.map((a) => a.name) || [],
+            cover_i: w.cover_id,
+            lending_identifier_s: w.lending_identifier,
+            ia: iaArr,
+          },
+        }
+      }),
+      totalCount: data.work_count || works.length,
+      hasNext: offset + 16 < (data.work_count || 0),
+      hasPrev: page > 1,
+    }
+  }
+
+  // Keyword search via slim search.json
+  const q = [query.trim(), topic].filter(Boolean).join(' ')
   const params = new URLSearchParams({
     q,
     has_fulltext: 'true',
@@ -478,7 +572,7 @@ async function searchOpenLibrary(
     page: String(page),
   })
 
-  const data = await fetchJsonViaProxy<OpenLibraryResponse>(
+  const data = await fetchJsonViaProxy<OpenLibrarySearchResponse>(
     `https://openlibrary.org/search.json?${params.toString()}`,
     signal,
     22000
@@ -509,25 +603,25 @@ async function downloadOpenLibraryItem(doc: OpenLibraryDoc): Promise<DownloadedB
   const coverUrl = doc.cover_i ? `https://covers.openlibrary.org/b/id/${doc.cover_i}-M.jpg` : undefined
   const author = doc.author_name?.[0]
 
-  // 1. Try Gutenberg edition (with PGLAF + Archive mirror built in)
   if (doc.id_project_gutenberg?.length) {
     try {
       const book = await downloadGutenbergById(doc.id_project_gutenberg[0])
       return { ...book, coverUrl: coverUrl || book.coverUrl, author: author || book.author }
     } catch {
-      // fall through to public IA scans
+      // fall through
     }
   }
 
-  // 2. Prioritize public Archive.org scans (preferring *gut / *goog / *uoft, skipping lending_identifier_s)
-  const iaList = (doc.ia || []).filter((id) => id !== doc.lending_identifier_s)
+  const iaList = (doc.ia || []).filter(
+    (id) => id !== doc.lending_identifier_s && !id.startsWith('bwb_')
+  )
   const sortedIa = [...iaList].sort((a, b) => {
     const score = (id: string) =>
       id.endsWith('gut') ? 0 : id.endsWith('goog') || id.endsWith('uoft') ? 1 : 2
     return score(a) - score(b)
   })
 
-  for (const iaId of sortedIa.slice(0, 5)) {
+  for (const iaId of sortedIa.slice(0, 4)) {
     try {
       const book = await downloadArchiveItem(iaId, doc.title, author)
       return { ...book, coverUrl: coverUrl || book.coverUrl }
@@ -536,15 +630,16 @@ async function downloadOpenLibraryItem(doc: OpenLibraryDoc): Promise<DownloadedB
     }
   }
 
-  // 3. Final fallback: search Internet Archive directly by title
-  const res = await searchArchive(doc.title, '', 1)
-  for (const item of res.items.slice(0, 2)) {
+  // Fallback: find open text edition on Archive by title (+ author)
+  const searchQuery = author ? `"${doc.title}" AND ${author.split(' ').pop()}` : `"${doc.title}"`
+  const res = await searchArchive(searchQuery, '', 1)
+  for (const item of res.items.slice(0, 3)) {
     try {
       const p = item.payload as { identifier: string; title: string; creator?: string }
       const book = await downloadArchiveItem(p.identifier, doc.title, author || p.creator)
       return { ...book, coverUrl: coverUrl || book.coverUrl }
     } catch {
-      // next
+      // try next
     }
   }
 
@@ -552,19 +647,21 @@ async function downloadOpenLibraryItem(doc: OpenLibraryDoc): Promise<DownloadedB
 }
 
 // ============================================================================
-// 4. WIKISOURCE (FREE PUBLIC DOMAIN BOOKS & POETRY AS EPUB / TXT)
+// 4. WIKISOURCE (GENERATOR SEARCH WITH THUMBNAILS + EPUB EXPORT)
 // ============================================================================
-interface WikisourceSearchItem {
+interface WikisourcePage {
   pageid: number
   title: string
-  snippet: string
-  wordcount: number
+  index?: number
+  length?: number
+  thumbnail?: {
+    source: string
+  }
 }
 
-interface WikisourceResponse {
+interface WikisourceGeneratorResponse {
   query?: {
-    searchinfo?: { totalhits: number }
-    search?: WikisourceSearchItem[]
+    pages?: Record<string, WikisourcePage>
   }
 }
 
@@ -578,39 +675,44 @@ async function searchWikisource(
   const offset = (page - 1) * 24
   const params = new URLSearchParams({
     action: 'query',
-    list: 'search',
-    srsearch: q,
-    srnamespace: '0',
-    srlimit: '24',
-    sroffset: String(offset),
+    generator: 'search',
+    gsrsearch: q,
+    gsrnamespace: '0',
+    gsrlimit: '24',
+    gsroffset: String(offset),
+    prop: 'pageimages|info',
+    piprop: 'thumbnail',
+    pithumbsize: '400',
     format: 'json',
   })
 
-  const data = await fetchJsonViaProxy<WikisourceResponse>(
+  const data = await fetchJsonViaProxy<WikisourceGeneratorResponse>(
     `https://en.wikisource.org/w/api.php?${params.toString()}`,
-    signal
+    signal,
+    12000
   )
 
-  const items = data.query?.search || []
-  const totalCount = data.query?.searchinfo?.totalhits || items.length
+  const pagesMap = data.query?.pages || {}
+  const pages = Object.values(pagesMap).sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
 
   return {
-    items: items.map((w) => ({
+    items: pages.map((w) => ({
       uid: `wikisource-${w.pageid}`,
       source: 'wikisource',
       title: w.title,
       author: 'Wikisource Public Domain',
+      coverUrl: w.thumbnail?.source,
       formatHint: 'EPUB',
-      subtitle: `${w.wordcount.toLocaleString()} words`,
+      subtitle: w.length ? `${Math.max(1, Math.round(w.length / 1024))} KB text` : 'Public Domain',
       payload: w as unknown as Record<string, unknown>,
     })),
-    totalCount,
-    hasNext: offset + 24 < totalCount,
+    totalCount: offset + pages.length + (pages.length === 24 ? 24 : 0),
+    hasNext: pages.length === 24,
     hasPrev: page > 1,
   }
 }
 
-async function downloadWikisourceItem(item: WikisourceSearchItem): Promise<DownloadedBook> {
+async function downloadWikisourceItem(item: WikisourcePage): Promise<DownloadedBook> {
   const pageSlug = item.title.replace(/ /g, '_')
   const epubUrl = `https://ws-export.wmcloud.org/?lang=en&format=epub&page=${encodeURIComponent(pageSlug)}`
 
@@ -621,11 +723,11 @@ async function downloadWikisourceItem(item: WikisourceSearchItem): Promise<Downl
         type: 'application/epub+zip',
       }),
       format: 'epub',
+      coverUrl: item.thumbnail?.source,
       author: 'Wikisource',
     }
   }
 
-  // Fallback to clean text extract from Wikisource API
   const params = new URLSearchParams({
     action: 'query',
     titles: item.title,
@@ -648,30 +750,46 @@ async function downloadWikisourceItem(item: WikisourceSearchItem): Promise<Downl
   return {
     file: new File([blob], makeSafeFilename(item.title, 'txt'), { type: 'text/plain' }),
     format: 'txt',
+    coverUrl: item.thumbnail?.source,
     author: 'Wikisource',
   }
 }
 
 // ============================================================================
-// UNIFIED PUBLIC EXPORTS
+// UNIFIED PUBLIC EXPORTS (WITH IN-MEMORY CACHE)
 // ============================================================================
 export async function searchOnlineCatalog(
   source: ApiSourceId,
   query: string,
   topic: string,
   page: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  bypassCache = false
 ): Promise<SearchPageResult> {
+  const cacheKey = `${source}|${query.trim().toLowerCase()}|${topic}|${page}`
+  if (!bypassCache) {
+    const hit = catalogCache.get(cacheKey)
+    if (hit) return hit
+  }
+
+  let result: SearchPageResult
   switch (source) {
     case 'gutenberg':
-      return searchGutenberg(query, topic, page, signal)
+      result = await searchGutenberg(query, topic, page, signal)
+      break
     case 'archive':
-      return searchArchive(query, topic, page, signal)
+      result = await searchArchive(query, topic, page, signal)
+      break
     case 'openlibrary':
-      return searchOpenLibrary(query, topic, page, signal)
+      result = await searchOpenLibrary(query, topic, page, signal)
+      break
     case 'wikisource':
-      return searchWikisource(query, topic, page, signal)
+      result = await searchWikisource(query, topic, page, signal)
+      break
   }
+
+  catalogCache.set(cacheKey, result)
+  return result
 }
 
 export async function downloadOnlineBook(item: OnlineBookItem): Promise<DownloadedBook> {
@@ -697,6 +815,6 @@ export async function downloadOnlineBook(item: OnlineBookItem): Promise<Download
     case 'openlibrary':
       return downloadOpenLibraryItem(item.payload as unknown as OpenLibraryDoc)
     case 'wikisource':
-      return downloadWikisourceItem(item.payload as unknown as WikisourceSearchItem)
+      return downloadWikisourceItem(item.payload as unknown as WikisourcePage)
   }
 }
