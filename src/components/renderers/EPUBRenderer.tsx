@@ -56,6 +56,24 @@ const EPUBRenderer = forwardRef<EPUBRendererRef, Props>(
       const container = viewerRef.current
       if (!container) return
       let cancelled = false
+      let localBook: any = null
+      let localRendition: any = null
+      let settled = false
+
+      const safeCleanup = () => {
+        try {
+          localRendition?.destroy?.()
+        } catch {
+          // ignore
+        }
+        try {
+          localBook?.destroy?.()
+        } catch {
+          // ignore
+        }
+        if (bookRef.current === localBook) bookRef.current = null
+        if (renditionRef.current === localRendition) renditionRef.current = null
+      }
 
       async function loadEpub() {
         try {
@@ -73,63 +91,91 @@ const EPUBRenderer = forwardRef<EPUBRendererRef, Props>(
             ? file.arrayBuffer()
             : new Response(file).arrayBuffer())
 
+          if (cancelled) return
           if (arrayBuffer.byteLength === 0) {
             throw new Error('The EPUB file is empty (0 bytes).')
           }
 
-          const book = ePub()
-          bookRef.current = book
-          await book.open(arrayBuffer, 'binary')
+          localBook = ePub()
+          await localBook.open(arrayBuffer, 'binary')
+          await localBook.ready
+          settled = true
+
+          // Wait until open/unpack settles before destroying if unmounted in StrictMode
           if (cancelled) {
-            book.destroy?.()
+            safeCleanup()
             return
           }
 
-          const rendition = book.renderTo(container!, {
+          // Remove malformed spine items with missing manifest href/url (common in Archive.org EPUBs)
+          const spineAny = localBook.spine as any
+          if (Array.isArray(spineAny?.spineItems)) {
+            const validItems = spineAny.spineItems.filter((s: any) => Boolean(s?.url && s?.href))
+            if (validItems.length > 0 && validItems.length !== spineAny.spineItems.length) {
+              spineAny.spineItems = validItems
+              spineAny.length = validItems.length
+              spineAny.spineByHref = {}
+              spineAny.spineById = {}
+              validItems.forEach((s: any, idx: number) => {
+                s.index = idx
+                if (s.href) spineAny.spineByHref[s.href] = idx
+                if (s.idref) spineAny.spineById[s.idref] = idx
+              })
+            }
+          }
+
+          bookRef.current = localBook
+
+          localRendition = localBook.renderTo(container!, {
             width: '100%',
             height: '100%',
             flow: 'paginated',
             spread: isTwoPageRef.current ? 'auto' : 'none',
           })
-          renditionRef.current = rendition
+          renditionRef.current = localRendition
 
           // Register Apple Books themes
-          rendition.themes.register('light', {
+          localRendition.themes.register('light', {
             body: { background: '#ffffff', color: '#1c1c1e', padding: '0 20px' },
           })
-          rendition.themes.register('sepia', {
+          localRendition.themes.register('sepia', {
             body: { background: '#fbf0d9', color: '#3d2b1f', padding: '0 20px' },
           })
-          rendition.themes.register('slate', {
+          localRendition.themes.register('slate', {
             body: { background: '#242426', color: '#e5e5ea', padding: '0 20px' },
           })
-          rendition.themes.register('dark', {
+          localRendition.themes.register('dark', {
             body: { background: '#000000', color: '#d1d1d6', padding: '0 20px' },
           })
-          rendition.themes.select(themeRef.current)
+          localRendition.themes.select(themeRef.current)
 
           // Tapping inside the EPUB iframe toggles Apple Books toolbars
-          rendition.on('click', () => {
+          localRendition.on('click', () => {
             toggleControls()
           })
 
-          rendition.on('locationChanged', (loc: any) => {
+          localRendition.on('locationChanged', (loc: any) => {
+            if (cancelled) return
             const total =
-              (book.spine as any)?.spineItems?.length ??
-              (book.spine as any)?.items?.length ??
+              (localBook.spine as any)?.spineItems?.length ??
+              (localBook.spine as any)?.items?.length ??
               1
-            const idx = (book.spine as any)?.get?.(loc?.start?.cfi)?.index ?? 0
+            const idx = (localBook.spine as any)?.get?.(loc?.start?.cfi)?.index ?? 0
             const p = idx + 1
             setCurrentPage(p)
             setTotalPages(total)
             onPageChange?.(p, total)
           })
 
-          await rendition.display()
-          if (cancelled) return
+          const firstHref = (localBook.spine as any)?.spineItems?.[0]?.href
+          await localRendition.display(firstHref)
+          if (cancelled) {
+            safeCleanup()
+            return
+          }
 
           // Load TOC without blocking initial display
-          void Promise.resolve(book.loaded?.navigation).then((navigation: any) => {
+          void Promise.resolve(localBook.loaded?.navigation).then((navigation: any) => {
             if (cancelled || !navigation?.toc) return
             const parsedToc = navigation.toc.map((item: any) => ({
               id: item.id ?? item.href,
@@ -142,10 +188,13 @@ const EPUBRenderer = forwardRef<EPUBRendererRef, Props>(
 
           setLoading(false)
         } catch (e) {
+          settled = true
           if (!cancelled) {
             const detail = e instanceof Error ? e.message : String(e)
             setError(`Failed to open EPUB: ${detail}`)
             setLoading(false)
+          } else {
+            safeCleanup()
           }
         }
       }
@@ -153,19 +202,11 @@ const EPUBRenderer = forwardRef<EPUBRendererRef, Props>(
       void loadEpub()
       return () => {
         cancelled = true
-        try {
-          renditionRef.current?.destroy?.()
-        } catch {
-          // ignore
+        // Only destroy synchronously if book finished opening; otherwise loadEpub cleans up right after open settles
+        if (settled) {
+          safeCleanup()
+          if (container) container.innerHTML = ''
         }
-        try {
-          bookRef.current?.destroy?.()
-        } catch {
-          // ignore
-        }
-        renditionRef.current = null
-        bookRef.current = null
-        if (container) container.innerHTML = ''
       }
     }, [file, reloadKey])
 

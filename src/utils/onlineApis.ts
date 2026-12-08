@@ -249,14 +249,16 @@ async function downloadGutenbergMirrored(
 
   // Fast Internet Archive Gutenberg mirror lookup (~1.5s)
   const padded5 = numId.padStart(5, '0')
-  const cleanTitle = title.split(/[;:(]/)[0].replace(/"/g, '').trim()
+  const cleanTitle = title
+    .split(/[;:(]/)[0]
+    .replace(/["'\\/:*?<>|!^~[\]{}()]/g, ' ')
+    .trim()
   const combinedQuery = cleanTitle
     ? `collection:gutenberg AND (identifier:*${padded5}gut OR title:"${cleanTitle}")`
     : `collection:gutenberg AND identifier:*${padded5}gut`
 
   const params = new URLSearchParams({
     q: combinedQuery,
-    wt: 'json',
     rows: '4',
     output: 'json',
   })
@@ -341,19 +343,16 @@ async function searchArchive(
   signal?: AbortSignal,
   extraCollection?: string
 ): Promise<SearchPageResult> {
-  const parts = [
-    'mediatype:texts',
-    '(format:EPUB OR format:"Text PDF")',
-    'NOT collection:inlibrary',
-    'NOT collection:printdisabled',
-  ]
-  if (extraCollection) parts.push(extraCollection)
-  if (query.trim()) parts.push(`(${query.trim()})`)
-  if (topic) parts.push(`subject:(${topic})`)
+  const positiveParts = ['mediatype:texts', '(format:EPUB OR format:"Text PDF")']
+  if (extraCollection) positiveParts.push(extraCollection)
+  if (query.trim()) {
+    const safeQ = query.trim().replace(/["\\/:*?<>|!^~[\]{}()]/g, ' ').trim()
+    if (safeQ) positiveParts.push(`(${safeQ})`)
+  }
+  if (topic) positiveParts.push(`subject:(${topic})`)
 
   const params = new URLSearchParams({
-    q: parts.join(' AND '),
-    wt: 'json',
+    q: `${positiveParts.join(' AND ')} -collection:inlibrary -collection:printdisabled`,
     rows: '24',
     page: String(page),
     output: 'json',
@@ -631,7 +630,9 @@ async function downloadOpenLibraryItem(doc: OpenLibraryDoc): Promise<DownloadedB
   }
 
   // Fallback: find open text edition on Archive by title (+ author)
-  const searchQuery = author ? `"${doc.title}" AND ${author.split(' ').pop()}` : `"${doc.title}"`
+  const cleanDocTitle = doc.title.split(/[;:(]/)[0].replace(/["'\\/:*?<>|!^~[\]{}()]/g, ' ').trim()
+  const lastAuthor = author?.split(/[\s,]+/).filter(Boolean).pop()?.replace(/["'\\/:*?<>|!^~[\]{}()]/g, '')
+  const searchQuery = [cleanDocTitle, lastAuthor].filter(Boolean).join(' ')
   const res = await searchArchive(searchQuery, '', 1)
   for (const item of res.items.slice(0, 3)) {
     try {
@@ -693,7 +694,9 @@ async function searchWikisource(
   )
 
   const pagesMap = data.query?.pages || {}
-  const pages = Object.values(pagesMap).sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
+  const pages = Object.values(pagesMap)
+    .filter((p) => (p.length ?? 0) > 400 && p.title !== 'Shakespeare')
+    .sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
 
   return {
     items: pages.map((w) => ({
@@ -716,7 +719,7 @@ async function downloadWikisourceItem(item: WikisourcePage): Promise<DownloadedB
   const pageSlug = item.title.replace(/ /g, '_')
   const epubUrl = `https://ws-export.wmcloud.org/?lang=en&format=epub&page=${encodeURIComponent(pageSlug)}`
 
-  const epubBlob = await tryFetchBookBinary(epubUrl, 'epub', 20000)
+  const epubBlob = await tryFetchBookBinary(epubUrl, 'epub', 8000)
   if (epubBlob) {
     return {
       file: new File([epubBlob], makeSafeFilename(item.title, 'epub'), {
