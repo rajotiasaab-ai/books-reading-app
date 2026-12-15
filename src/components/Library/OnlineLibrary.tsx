@@ -14,11 +14,13 @@ import {
   Archive,
   ScrollText,
   RefreshCw,
+  ExternalLink,
 } from 'lucide-react'
 import { useLibraryStore } from '../../store/libraryStore'
 import {
   searchOnlineCatalog,
   downloadOnlineBook,
+  panjabDigilibSearchUrl,
   type ApiSourceId,
   type OnlineBookItem,
 } from '../../utils/onlineApis'
@@ -60,6 +62,13 @@ const API_SOURCES: {
     description: 'Free poetry, plays, essays & historical texts',
     icon: <ScrollText className="w-4 h-4" />,
   },
+  {
+    id: 'panjabdigilib',
+    name: 'Panjab Digital Library',
+    badge: 'Opens site',
+    description: 'Panjabi & Sikh books, manuscripts, magazines (opens on their site)',
+    icon: <ExternalLink className="w-4 h-4" />,
+  },
 ]
 
 const TOPICS = [
@@ -93,9 +102,16 @@ export default function OnlineLibrary() {
   const [reloadNonce, setReloadNonce] = useState(0)
 
   const activeSourceInfo = API_SOURCES.find((s) => s.id === source)!
+  const isLinkOut = source === 'panjabdigilib'
 
   const fetchCatalog = useCallback(
     async (signal: AbortSignal) => {
+      if (source === 'panjabdigilib') {
+        setResults([])
+        setError(null)
+        setLoading(false)
+        return
+      }
       setLoading(true)
       setError(null)
       try {
@@ -143,6 +159,10 @@ export default function OnlineLibrary() {
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault()
+    if (isLinkOut) {
+      window.open(panjabDigilibSearchUrl(query), '_blank', 'noopener,noreferrer')
+      return
+    }
     setPage(1)
     setSubmittedQuery(query)
   }
@@ -220,7 +240,7 @@ export default function OnlineLibrary() {
   return (
     <div className="space-y-6 select-none">
       {/* Separate API Source Tabs */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         {API_SOURCES.map((api) => {
           const active = source === api.id
           return (
@@ -296,7 +316,7 @@ export default function OnlineLibrary() {
         </div>
 
         {/* Topic Pills */}
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+        <div className={clsx('flex items-center gap-2 overflow-x-auto pb-1', isLinkOut && 'hidden')}>
           {TOPICS.map((t) => (
             <button
               key={t.id || 'all'}
@@ -331,7 +351,24 @@ export default function OnlineLibrary() {
       )}
 
       {/* Results */}
-      {loading ? (
+      {isLinkOut ? (
+        <div className="text-center py-14 px-4 rounded-3xl border border-gray-800 bg-gray-900/60">
+          <ExternalLink className="w-10 h-10 mx-auto mb-3 text-amber-500/60" />
+          <p className="text-base font-medium text-white">Panjab Digital Library opens on its own site</p>
+          <p className="text-xs text-gray-400 mt-1 max-w-md mx-auto">
+            Their catalogue is protected by a security check, so it can't be shown inside the app. Search above
+            to open the results on panjabdigilib.org, then save the PDF and add it to your shelf.
+          </p>
+          <a
+            href="https://www.panjabdigilib.org/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn-primary inline-flex items-center gap-2 mt-5 py-2 px-4 text-sm"
+          >
+            <ExternalLink className="w-4 h-4" /> Open panjabdigilib.org
+          </a>
+        </div>
+      ) : loading ? (
         <div className="flex flex-col items-center justify-center py-20 gap-3 text-amber-400">
           <Loader2 className="w-8 h-8 animate-spin" />
           <p className="text-sm text-gray-400">Loading {activeSourceInfo.name}…</p>

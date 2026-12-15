@@ -1,6 +1,22 @@
 import type { BookFormat } from './fileDetection'
 
-export type ApiSourceId = 'gutenberg' | 'archive' | 'openlibrary' | 'wikisource'
+export type ApiSourceId = 'gutenberg' | 'archive' | 'openlibrary' | 'wikisource' | 'panjabdigilib'
+
+/**
+ * Panjab Digital Library sits behind a Cloudflare challenge, so it cannot be
+ * proxied. We link out to its own search page instead (query params are base64).
+ */
+export function panjabDigilibSearchUrl(query: string): string {
+  const q = query.trim()
+  if (!q) return 'https://www.panjabdigilib.org/'
+  const b64 = (s: string) => btoa(String.fromCharCode(...new TextEncoder().encode(s)))
+  const params = new URLSearchParams({
+    query: b64(q),
+    categoryId: b64('0'),
+    strictMode: b64('false'),
+  })
+  return `https://www.panjabdigilib.org/search?${params.toString()}`
+}
 
 export interface OnlineBookItem {
   uid: string
@@ -806,6 +822,8 @@ export async function searchOnlineCatalog(
     case 'wikisource':
       result = await searchWikisource(query, topic, page, signal)
       break
+    case 'panjabdigilib':
+      return { items: [], totalCount: 0, hasNext: false, hasPrev: false }
   }
 
   catalogCache.set(cacheKey, result)
@@ -836,5 +854,7 @@ export async function downloadOnlineBook(item: OnlineBookItem): Promise<Download
       return downloadOpenLibraryItem(item.payload as unknown as OpenLibraryDoc)
     case 'wikisource':
       return downloadWikisourceItem(item.payload as unknown as WikisourcePage)
+    case 'panjabdigilib':
+      throw new Error('Panjab Digital Library books open on its own website.')
   }
 }
