@@ -23,6 +23,7 @@ const PDFRenderer = forwardRef<PDFRendererRef, Props>(
     const rightCanvasRef = useRef<HTMLCanvasElement>(null)
     const pdfRef = useRef<any>(null)
     const renderTasksRef = useRef<{ left?: any; right?: any }>({})
+    const renderSeqRef = useRef(0)
 
     const [currentPage, setCurrentPage] = useState(initialPage || 1)
     const [totalPages, setTotalPages] = useState(0)
@@ -139,9 +140,11 @@ const PDFRenderer = forwardRef<PDFRendererRef, Props>(
 
     const renderPages = useCallback(async () => {
       if (!pdfRef.current || loading || totalPages <= 0) return
+      const seq = ++renderSeqRef.current
 
       if (leftCanvasRef.current && currentPage <= totalPages) {
         const text1 = await renderCanvas(leftCanvasRef.current, currentPage, 'left')
+        if (seq !== renderSeqRef.current) return
         setLeftPageText(text1)
       }
 
@@ -149,6 +152,7 @@ const PDFRenderer = forwardRef<PDFRendererRef, Props>(
         const nextPageNum = currentPage + 1
         if (nextPageNum <= totalPages) {
           const text2 = await renderCanvas(rightCanvasRef.current, nextPageNum, 'right')
+          if (seq !== renderSeqRef.current) return
           setRightPageText(text2)
         } else {
           const ctx = rightCanvasRef.current.getContext('2d')

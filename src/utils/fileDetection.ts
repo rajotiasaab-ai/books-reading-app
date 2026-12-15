@@ -24,7 +24,6 @@ export function detectFormat(file: File): BookFormat {
   if (ext === 'txt' || mime === 'text/plain') return 'txt'
   if (ext === 'md' || mime === 'text/markdown') return 'md'
   if (ext === 'html' || ext === 'htm' || mime === 'text/html') return 'html'
-  if (ext === 'cbz' || mime === 'application/zip') return 'cbz'
   return 'unknown'
 }
 
@@ -51,5 +50,5 @@ export function getFormatColor(format: BookFormat): string {
   return colors[format]
 }
 
-export const SUPPORTED_FORMATS = ['.pdf', '.epub', '.txt', '.md', '.html', '.htm', '.cbz']
+export const SUPPORTED_FORMATS = ['.pdf', '.epub', '.txt', '.md', '.html', '.htm']
 export const ACCEPT_ATTR = SUPPORTED_FORMATS.join(',')

@@ -21,11 +21,48 @@ const EXACT_ALLOWED_HOSTS = new Set([
 ])
 
 function isAllowedHost(hostname: string): boolean {
-  if (EXACT_ALLOWED_HOSTS.has(hostname)) return true
-  if (hostname.endsWith('.archive.org')) return true
-  if (hostname.endsWith('.gutenberg.org')) return true
-  if (hostname.endsWith('.pglaf.org')) return true
+  const host = hostname.toLowerCase()
+  if (EXACT_ALLOWED_HOSTS.has(host)) return true
+  if (host.endsWith('.archive.org')) return true
+  if (host.endsWith('.gutenberg.org')) return true
+  if (host.endsWith('.pglaf.org')) return true
   return false
+}
+
+const SAFE_RESPONSE_HEADERS = [
+  'content-type',
+  'content-length',
+  'content-disposition',
+  'etag',
+  'last-modified',
+]
+
+async function fetchWithSafeRedirects(initialUrl: URL, maxRedirects = 5): Promise<Response> {
+  let currentUrl = initialUrl
+  for (let i = 0; i <= maxRedirects; i++) {
+    if (currentUrl.protocol !== 'https:' || !isAllowedHost(currentUrl.hostname)) {
+      return new Response(`Host not allowed: ${currentUrl.hostname}`, { status: 403 })
+    }
+
+    const res = await fetch(currentUrl.toString(), {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(25000),
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) BookShelfReader/1.0',
+      },
+    })
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location')
+      if (!location) return res
+      currentUrl = new URL(location, currentUrl)
+      continue
+    }
+
+    return res
+  }
+
+  return new Response('Too many redirects', { status: 502 })
 }
 
 export default {
@@ -50,20 +87,17 @@ export default {
       }
 
       try {
-        const upstream = await fetch(targetUrl.toString(), {
-          redirect: 'follow',
-          signal: AbortSignal.timeout(25000),
-          headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) BookShelfReader/1.0',
-          },
-        })
+        const upstream = await fetchWithSafeRedirects(targetUrl)
 
         if (!upstream.ok) {
           return new Response(`Upstream error: ${upstream.status}`, { status: upstream.status })
         }
 
-        const headers = new Headers(upstream.headers)
+        const headers = new Headers()
+        for (const name of SAFE_RESPONSE_HEADERS) {
+          const val = upstream.headers.get(name)
+          if (val) headers.set(name, val)
+        }
         headers.set('Access-Control-Allow-Origin', '*')
         headers.set('Cache-Control', 'public, max-age=3600')
 

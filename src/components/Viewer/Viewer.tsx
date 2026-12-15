@@ -157,9 +157,9 @@ export default function Viewer() {
     return (
       <div className="flex flex-col items-center justify-center h-[80vh] gap-4 text-gray-400">
         <p className="text-6xl">📂</p>
-        <p className="text-xl font-semibold text-white">File not in memory</p>
+        <p className="text-xl font-semibold text-white">File not available</p>
         <p className="text-sm max-w-sm text-center">
-          The file was cleared after a page refresh. Please re-select it from your library.
+          This book file could not be loaded from device storage. Please re-import it from your library.
         </p>
         <button onClick={() => navigate('/')} className="btn-primary mt-2">
           <Upload className="w-4 h-4" /> Open Library
@@ -188,6 +188,7 @@ export default function Viewer() {
             file={file}
             onPageChange={handlePageChange}
             onTocLoaded={setToc}
+            initialPage={book.currentPage}
           />
         )
       case 'txt':

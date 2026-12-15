@@ -24,12 +24,41 @@ const ALLOWED_HOSTS = new Set([
 ])
 
 function isAllowedHost(hostname: string): boolean {
+  const host = hostname.toLowerCase()
   return (
-    ALLOWED_HOSTS.has(hostname) ||
-    hostname.endsWith('.archive.org') ||
-    hostname.endsWith('.gutenberg.org') ||
-    hostname.endsWith('.pglaf.org')
+    ALLOWED_HOSTS.has(host) ||
+    host.endsWith('.archive.org') ||
+    host.endsWith('.gutenberg.org') ||
+    host.endsWith('.pglaf.org')
   )
+}
+
+async function fetchWithSafeRedirects(initialUrl: URL, maxRedirects = 5): Promise<Response> {
+  let currentUrl = initialUrl
+  for (let i = 0; i <= maxRedirects; i++) {
+    if (currentUrl.protocol !== 'https:' || !isAllowedHost(currentUrl.hostname)) {
+      throw new Error(`Host not allowed: ${currentUrl.hostname}`)
+    }
+
+    const res = await fetch(currentUrl.toString(), {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(25000),
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) BookShelfReader/1.0',
+      },
+    })
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location')
+      if (!location) return res
+      currentUrl = new URL(location, currentUrl)
+      continue
+    }
+
+    return res
+  }
+
+  throw new Error('Too many redirects')
 }
 
 function devBookProxyPlugin(): Plugin {
@@ -57,14 +86,7 @@ function devBookProxyPlugin(): Plugin {
             return
           }
 
-          const upstream = await fetch(targetUrl.toString(), {
-            redirect: 'follow',
-            signal: AbortSignal.timeout(25000),
-            headers: {
-              'User-Agent':
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) BookShelfReader/1.0',
-            },
-          })
+          const upstream = await fetchWithSafeRedirects(targetUrl)
 
           res.statusCode = upstream.status
           const ct = upstream.headers.get('content-type')

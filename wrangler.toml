@@ -6,3 +6,9 @@ compatibility_date = "2024-09-23"
 directory = "./dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true

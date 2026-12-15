@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useImperativeHandle, forwardRef, useCallback } from 'react'
-import { ChevronLeft, ChevronRight, RotateCw, List } from 'lucide-react'
+import { ChevronLeft, ChevronRight, RotateCw } from 'lucide-react'
 import { useReaderStore } from '../../store/readerStore'
 import { useResponsiveBook } from '../../hooks/useResponsiveBook'
 import clsx from 'clsx'
@@ -22,10 +22,11 @@ interface Props {
   file: File
   onPageChange?: (page: number, total: number) => void
   onTocLoaded?: (toc: TocItem[]) => void
+  initialPage?: number
 }
 
 const EPUBRenderer = forwardRef<EPUBRendererRef, Props>(
-  ({ file, onPageChange, onTocLoaded }, ref) => {
+  ({ file, onPageChange, onTocLoaded, initialPage = 1 }, ref) => {
     const viewerRef = useRef<HTMLDivElement>(null)
     const bookRef = useRef<any>(null)
     const renditionRef = useRef<any>(null)
@@ -34,8 +35,7 @@ const EPUBRenderer = forwardRef<EPUBRendererRef, Props>(
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState<string | null>(null)
     const [toc, setToc] = useState<TocItem[]>([])
-    const [showToc, setShowToc] = useState(false)
-    const [currentPage, setCurrentPage] = useState(1)
+    const [currentPage, setCurrentPage] = useState(initialPage || 1)
     const [totalPages, setTotalPages] = useState(1)
     const [reloadKey, setReloadKey] = useState(0)
 
@@ -167,8 +167,10 @@ const EPUBRenderer = forwardRef<EPUBRendererRef, Props>(
             onPageChange?.(p, total)
           })
 
-          const firstHref = (localBook.spine as any)?.spineItems?.[0]?.href
-          await localRendition.display(firstHref)
+          const spineItems = (localBook.spine as any)?.spineItems || []
+          const startIdx = Math.min(Math.max(0, (initialPage || 1) - 1), Math.max(0, spineItems.length - 1))
+          const startHref = spineItems[startIdx]?.href
+          await localRendition.display(startHref)
           if (cancelled) {
             safeCleanup()
             return
@@ -238,7 +240,6 @@ const EPUBRenderer = forwardRef<EPUBRendererRef, Props>(
 
     const goToHref = useCallback((href: string) => {
       void renditionRef.current?.display(href)
-      setShowToc(false)
     }, [])
 
     // Keyboard navigation
@@ -348,35 +349,6 @@ const EPUBRenderer = forwardRef<EPUBRendererRef, Props>(
             className="w-full flex-1 min-h-0 h-full page-transition-active"
           />
         </div>
-
-        {/* Quick TOC Drawer */}
-        {showToc && (
-          <div className="fixed inset-y-0 left-0 w-80 bg-gray-900/95 backdrop-blur-xl border-r border-gray-800 z-50 p-6 overflow-y-auto animate-slide-right shadow-2xl">
-            <div className="flex items-center justify-between pb-4 border-b border-gray-800 mb-4">
-              <h3 className="font-semibold text-white flex items-center gap-2">
-                <List className="w-4 h-4 text-amber-500" /> Table of Contents
-              </h3>
-              <button
-                onClick={() => setShowToc(false)}
-                className="p-1 rounded-lg text-gray-400 hover:text-white"
-              >
-                ✕
-              </button>
-            </div>
-            <ul className="space-y-1">
-              {toc.map((item) => (
-                <li key={item.id}>
-                  <button
-                    onClick={() => goToHref(item.href)}
-                    className="w-full text-left text-sm text-gray-300 hover:text-white hover:bg-gray-800/80 p-2.5 rounded-xl transition-colors line-clamp-1"
-                  >
-                    {item.label}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
 
         {/* Floating Page Navigation */}
         <button

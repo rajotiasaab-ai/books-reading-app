@@ -24,7 +24,31 @@ export default {
       fontFamily: {
         'reader': ['Georgia', 'Times New Roman', 'serif'],
         'ui': ['Inter', 'system-ui', 'sans-serif'],
-      }
+      },
+      keyframes: {
+        'fade-in': {
+          '0%': { opacity: '0' },
+          '100%': { opacity: '1' },
+        },
+        'slide-up': {
+          '0%': { opacity: '0', transform: 'translate(-50%, 12px)' },
+          '100%': { opacity: '1', transform: 'translate(-50%, 0)' },
+        },
+        'slide-down': {
+          '0%': { opacity: '0', transform: 'translateY(-8px)' },
+          '100%': { opacity: '1', transform: 'translateY(0)' },
+        },
+        'slide-right': {
+          '0%': { opacity: '0', transform: 'translateX(-16px)' },
+          '100%': { opacity: '1', transform: 'translateX(0)' },
+        },
+      },
+      animation: {
+        'fade-in': 'fade-in 150ms ease-out',
+        'slide-up': 'slide-up 200ms ease-out',
+        'slide-down': 'slide-down 180ms ease-out',
+        'slide-right': 'slide-right 200ms ease-out',
+      },
     },
   },
   plugins: [],

@@ -1,4 +1,4 @@
-import { BookOpen, Library, Github } from 'lucide-react'
+import { BookOpen, Github } from 'lucide-react'
 import { Link, useLocation } from 'react-router-dom'
 
 export default function Navbar() {
@@ -21,17 +21,6 @@ export default function Navbar() {
               BookShelf
             </span>
           </Link>
-
-          {/* Center — back to library when in reader */}
-          {isViewer && (
-            <Link
-              to="/"
-              className="flex items-center gap-2 text-gray-400 hover:text-white transition-colors text-sm"
-            >
-              <Library className="w-4 h-4" />
-              <span>My Library</span>
-            </Link>
-          )}
 
           {/* Right */}
           <div className="flex items-center gap-2">

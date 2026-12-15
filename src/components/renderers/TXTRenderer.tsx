@@ -3,6 +3,7 @@ import { marked } from 'marked'
 import { RotateCw, ChevronLeft, ChevronRight } from 'lucide-react'
 import { useReaderStore } from '../../store/readerStore'
 import { useResponsiveBook } from '../../hooks/useResponsiveBook'
+import { escapeHtml, sanitizeHtml } from '../../utils/sanitizeHtml'
 import clsx from 'clsx'
 
 export interface TXTRendererRef {
@@ -35,6 +36,8 @@ const TXTRenderer = forwardRef<TXTRendererRef, Props>(
     // Load file text
     useEffect(() => {
       let cancelled = false
+      setCurrentPage(initialPage || 1)
+      setError(null)
       async function loadFile() {
         try {
           setLoading(true)
@@ -43,14 +46,15 @@ const TXTRenderer = forwardRef<TXTRendererRef, Props>(
 
           let parsed = ''
           if (format === 'md') {
-            parsed = await marked(text, { breaks: true, gfm: true })
+            const rawMd = await marked(text, { breaks: true, gfm: true })
+            parsed = sanitizeHtml(rawMd)
           } else if (format === 'html') {
-            parsed = text.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
+            parsed = sanitizeHtml(text)
           } else {
             // TXT
             parsed = text
               .split(/\n\n+/)
-              .map((p) => `<p>${p.replace(/\n/g, '<br/>')}</p>`)
+              .map((p) => `<p>${escapeHtml(p).replace(/\n/g, '<br/>')}</p>`)
               .join('\n')
           }
 
@@ -254,7 +258,7 @@ const TXTRenderer = forwardRef<TXTRendererRef, Props>(
 
             {/* Page Body */}
             <div
-              className="flex-1 overflow-y-auto px-6 py-6 prose leading-relaxed page-transition-active"
+              className="flex-1 overflow-y-auto px-6 py-6 prose leading-relaxed page-transition-active select-text"
               style={{
                 fontSize: `${fontSize}px`,
                 lineHeight: lineHeight,
@@ -288,12 +292,14 @@ const TXTRenderer = forwardRef<TXTRendererRef, Props>(
               {/* Running Header */}
               <div className="pt-4 pb-2 px-6 flex items-center justify-between text-[11px] opacity-40 uppercase tracking-widest border-b border-black/5 dark:border-white/5 select-none shrink-0">
                 <span>{rightContent ? `Page ${currentPage + 1}` : ''}</span>
-                <span className="truncate max-w-[200px]">Chapter {Math.ceil(currentPage / 10)}</span>
+                <span className="truncate max-w-[200px]">
+                  {rightContent ? `of ${totalPages}` : ''}
+                </span>
               </div>
 
               {/* Page Body */}
               <div
-                className="flex-1 overflow-y-auto px-6 py-6 prose leading-relaxed page-transition-active"
+                className="flex-1 overflow-y-auto px-6 py-6 prose leading-relaxed page-transition-active select-text"
                 style={{
                   fontSize: `${fontSize}px`,
                   lineHeight: lineHeight,
@@ -307,7 +313,9 @@ const TXTRenderer = forwardRef<TXTRendererRef, Props>(
 
               {/* Running Footer */}
               <div className="py-3 px-6 flex items-center justify-between text-[11px] opacity-40 select-none border-t border-black/5 dark:border-white/5 shrink-0">
-                <span>{Math.round(((currentPage + 1) / totalPages) * 100)}%</span>
+                <span>
+                  {rightContent ? `${Math.min(100, Math.round(((currentPage + 1) / totalPages) * 100))}%` : ''}
+                </span>
                 <span>{rightContent ? currentPage + 1 : ''}</span>
               </div>
             </div>
