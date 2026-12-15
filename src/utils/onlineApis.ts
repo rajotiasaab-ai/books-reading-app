@@ -109,6 +109,39 @@ async function tryFetchBookBinary(
   }
 }
 
+interface BinaryCandidate {
+  url: string
+  format: BookFormat
+  mime: string
+}
+
+// Fetches all candidates at once and resolves with the first one that succeeds (null if all fail).
+function firstSuccessfulBinary(
+  candidates: BinaryCandidate[],
+  timeoutMs: number
+): Promise<{ blob: Blob; candidate: BinaryCandidate } | null> {
+  return new Promise((resolve) => {
+    let pending = candidates.length
+    let settled = false
+    if (pending === 0) {
+      resolve(null)
+      return
+    }
+    for (const candidate of candidates) {
+      void tryFetchBookBinary(candidate.url, candidate.format, timeoutMs).then((blob) => {
+        if (settled) return
+        if (blob) {
+          settled = true
+          resolve({ blob, candidate })
+        } else if (--pending === 0) {
+          settled = true
+          resolve(null)
+        }
+      })
+    }
+  })
+}
+
 // ============================================================================
 // 1. PROJECT GUTENBERG (GUTENDEX + PGLAF MIRROR + FAST ARCHIVE FALLBACK)
 // ============================================================================
@@ -195,7 +228,9 @@ async function downloadGutenbergMirrored(
 ): Promise<DownloadedBook> {
   const numId = String(id).trim()
 
-  // Try PGLAF mirror once with a short 3.5s timeout unless already known down this session
+  // Race every candidate source in parallel and use whichever answers first, instead of
+  // trying them one at a time with a short timeout (which pushed users onto the slow
+  // Archive fallback and marked the mirror "down" for the whole session).
   if (!gutenbergPrimaryDown) {
     const primaryCandidates: { url: string; format: BookFormat; mime: string }[] = [
       {
@@ -214,31 +249,13 @@ async function downloadGutenbergMirrored(
       if (picked) primaryCandidates.push(picked)
     }
 
-    const firstBlob = await tryFetchBookBinary(
-      primaryCandidates[0].url,
-      primaryCandidates[0].format,
-      3500
-    )
-    if (firstBlob) {
+    const winner = await firstSuccessfulBinary(primaryCandidates, 15000)
+    if (winner) {
       return {
-        file: new File([firstBlob], makeSafeFilename(title, primaryCandidates[0].format), {
-          type: primaryCandidates[0].mime,
+        file: new File([winner.blob], makeSafeFilename(title, winner.candidate.format), {
+          type: winner.candidate.mime,
         }),
-        format: primaryCandidates[0].format,
-        coverUrl,
-        author,
-      }
-    }
-
-    // Try second candidate quickly, else mark primary mirror slow/down so subsequent books skip straight to Archive
-    const second = primaryCandidates[1]
-    const secondBlob = await tryFetchBookBinary(second.url, second.format, 3500)
-    if (secondBlob) {
-      return {
-        file: new File([secondBlob], makeSafeFilename(title, second.format), {
-          type: second.mime,
-        }),
-        format: second.format,
+        format: winner.candidate.format,
         coverUrl,
         author,
       }

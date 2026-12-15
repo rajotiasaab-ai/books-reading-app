@@ -110,12 +110,18 @@ export default defineConfig({
     exclude: ['pdfjs-dist'],
   },
   build: {
-    rollupOptions: {
+    target: 'es2022',
+    rolldownOptions: {
       output: {
-        manualChunks: {
-          pdf: ['pdfjs-dist'],
-          epub: ['epubjs'],
-          vendor: ['react', 'react-dom', 'react-router-dom', 'zustand'],
+        codeSplitting: {
+          groups: [
+            { name: 'pdf', test: /node_modules[\\/]pdfjs-dist[\\/]/ },
+            { name: 'epub', test: /node_modules[\\/](epubjs|jszip|@xmldom)[\\/]/ },
+            {
+              name: 'vendor',
+              test: /node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler|zustand)[\\/]/,
+            },
+          ],
         },
       },
     },
