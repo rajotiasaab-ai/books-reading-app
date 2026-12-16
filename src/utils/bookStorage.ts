@@ -38,6 +38,15 @@ export async function getBookFile(id: string): Promise<File | undefined> {
   }
 }
 
+export async function clearBookFiles(): Promise<void> {
+  try {
+    const db = await getDb()
+    await db.clear(STORE_NAME)
+  } catch (err) {
+    console.warn('Failed to clear book files from IndexedDB:', err)
+  }
+}
+
 export async function deleteBookFile(id: string): Promise<void> {
   try {
     const db = await getDb()

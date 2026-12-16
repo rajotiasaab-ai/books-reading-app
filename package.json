@@ -8,6 +8,9 @@
     "build": "tsc && vite build",
     "build:pages": "npm run build && esbuild worker/index.ts --bundle --format=esm --target=es2022 --outfile=dist/_worker.js",
     "preview": "vite preview",
+    "dev:full": "npm run build:pages && wrangler pages dev dist",
+    "db:init": "wrangler d1 execute bookshelf --remote --file=worker/schema.sql",
+    "db:init:local": "wrangler d1 execute bookshelf --local --file=worker/schema.sql",
     "deploy": "npm run build:pages && wrangler pages deploy dist --project-name=anoop --branch=main"
   },
   "dependencies": {

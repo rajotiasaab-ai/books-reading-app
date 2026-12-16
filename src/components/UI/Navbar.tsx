@@ -1,8 +1,11 @@
 import { BookOpen, Github } from 'lucide-react'
 import { Link, useLocation } from 'react-router-dom'
+import AccountMenu from './AccountMenu'
+import { useAuthStore } from '../../store/authStore'
 
 export default function Navbar() {
   const location = useLocation()
+  const user = useAuthStore((s) => s.user)
   const isViewer = location.pathname.startsWith('/read/')
 
   // In Apple Books style, the viewer has its own immersive floating controls
@@ -25,8 +28,9 @@ export default function Navbar() {
           {/* Right */}
           <div className="flex items-center gap-2">
             <span className="text-xs text-gray-500 hidden md:block">
-              🔒 Files never leave your device
+              {user ? '☁️ Library synced to your account' : '🔒 Files stay on your device until you sign in'}
             </span>
+            <AccountMenu />
             <a
               href="https://github.com"
               target="_blank"

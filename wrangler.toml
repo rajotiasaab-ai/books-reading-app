@@ -1,3 +1,19 @@
 name = "anoop"
 compatibility_date = "2024-09-23"
 pages_build_output_dir = "./dist"
+
+# Accounts, sessions, passkeys, book metadata.
+# Create with: npx wrangler d1 create bookshelf   → paste the printed database_id below.
+[[d1_databases]]
+binding = "DB"
+database_name = "bookshelf"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+# Book files. Create with: npx wrangler r2 bucket create bookshelf-files
+[[r2_buckets]]
+binding = "BOOKS"
+bucket_name = "bookshelf-files"
+
+# Google OAuth Web client ID (public, not a secret).
+[vars]
+GOOGLE_CLIENT_ID = ""

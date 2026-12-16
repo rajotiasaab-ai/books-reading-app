@@ -1,8 +1,6 @@
-interface Env {
-  ASSETS: {
-    fetch: (request: Request) => Promise<Response>
-  }
-}
+﻿import { handleAuth } from './auth'
+import { handleBooks, handleBookmarks } from './books'
+import type { Env } from './env'
 
 const EXACT_ALLOWED_HOSTS = new Set([
   'www.gutenberg.org',
@@ -68,6 +66,14 @@ async function fetchWithSafeRedirects(initialUrl: URL, maxRedirects = 5): Promis
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url)
+
+    if (url.pathname.startsWith('/api/auth/')) return handleAuth(request, env, url)
+    if (url.pathname === '/api/bookmarks' || url.pathname.startsWith('/api/bookmarks/')) {
+      return handleBookmarks(request, env, url)
+    }
+    if (url.pathname === '/api/books' || url.pathname.startsWith('/api/books/')) {
+      return handleBooks(request, env, url)
+    }
 
     if (url.pathname === '/api/proxy' || url.pathname === '/api/gutenberg') {
       const target = url.searchParams.get('url')

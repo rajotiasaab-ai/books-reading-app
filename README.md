@@ -93,9 +93,31 @@ src/
 
 ---
 
+## 👤 Accounts (Google + passkeys) — one-time setup
+
+Signing in syncs your library (files, progress) to your account so it's there on every device.
+Without signing in, the app still works fully offline/local.
+
+1. **Database + storage**
+   ```bash
+   npx wrangler d1 create bookshelf          # paste the database_id into wrangler.toml
+   npx wrangler r2 bucket create bookshelf-files
+   npm run db:init                           # creates the tables (worker/schema.sql)
+   ```
+2. **Google sign-in** — Google Cloud Console → APIs & Services → Credentials →
+   *Create OAuth client ID* → *Web application*.
+   Add your site (e.g. `https://anoop.pages.dev`) and `http://localhost:8788` under
+   *Authorized JavaScript origins*. Put the client ID in `wrangler.toml` → `GOOGLE_CLIENT_ID`.
+3. **Deploy**: `npm run deploy`.
+4. **Passkeys**: sign in with Google once, open the account menu → *Add a passkey*.
+   From then on "Sign in with a passkey" works without Google.
+
+Local testing of accounts: `npm run db:init:local && npm run dev:full` (serves on :8788).
+Plain `npm run dev` has no API, so the Sign in button is hidden there.
+
 ## 🔐 Privacy
 
-This app uses the **browser File API** to read files directly from your device.  
-Files are stored in memory during the session and **never sent to any server**.  
-Book metadata and reading progress are saved to **IndexedDB** (local only).
+Signed out: files are read with the **browser File API** and stored only in **IndexedDB** on your device.  
+Signed in: your books and reading progress are stored in your own Cloudflare R2/D1, private to your account.
+Signing out clears the local copy on that device.
 
