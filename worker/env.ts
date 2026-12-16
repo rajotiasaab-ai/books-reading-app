@@ -11,26 +11,13 @@ export interface D1PreparedStatement {
 export interface D1Database {
   prepare(query: string): D1PreparedStatement
 }
-export interface R2ObjectBody {
-  body: ReadableStream
-  size: number
-  httpEtag: string
-  httpMetadata?: { contentType?: string }
-}
-export interface R2Bucket {
-  get(key: string): Promise<R2ObjectBody | null>
-  put(
-    key: string,
-    value: ReadableStream | ArrayBuffer | string | null,
-    options?: { httpMetadata?: { contentType?: string } }
-  ): Promise<unknown>
-  delete(key: string): Promise<void>
-}
 
 export interface Env {
   ASSETS: { fetch: (request: Request) => Promise<Response> }
   DB: D1Database
-  BOOKS: R2Bucket
+  /** Telegram bot token + chat id used as the book-file store (set as Pages secrets). */
+  TELEGRAM_BOT_TOKEN?: string
+  TELEGRAM_CHAT_ID?: string
   /** Google OAuth Web client ID (public value; set as a Pages variable). */
   GOOGLE_CLIENT_ID?: string
 }

@@ -2,18 +2,16 @@ name = "anoop"
 compatibility_date = "2024-09-23"
 pages_build_output_dir = "./dist"
 
-# Accounts, sessions, passkeys, book metadata.
-# Create with: npx wrangler d1 create bookshelf   → paste the printed database_id below.
+# Accounts, sessions, passkeys, book metadata, bookmarks, and the Telegram file index.
 [[d1_databases]]
 binding = "DB"
 database_name = "bookshelf"
 database_id = "03484aea-39d7-480a-89ea-e8eccff10e6e"
 
-# Book files. Create with: npx wrangler r2 bucket create bookshelf-files
-[[r2_buckets]]
-binding = "BOOKS"
-bucket_name = "bookshelf-files"
+# Book FILES are stored in a private Telegram chat via a bot. Secrets (not in this file):
+#   npx wrangler pages secret put TELEGRAM_BOT_TOKEN --project-name=anoop
+#   npx wrangler pages secret put TELEGRAM_CHAT_ID   --project-name=anoop
 
-# Google OAuth Web client ID (public, not a secret).
+# Google OAuth Web client ID (public, not a secret). The client SECRET is not needed or used.
 [vars]
-GOOGLE_CLIENT_ID = ""
+GOOGLE_CLIENT_ID = "434478549809-tem57ag8orasnf58pved0bh9hvs3bpsr.apps.googleusercontent.com"

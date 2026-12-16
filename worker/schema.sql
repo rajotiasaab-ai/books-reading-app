@@ -50,3 +50,15 @@ CREATE TABLE IF NOT EXISTS bookmarks (
   PRIMARY KEY (user_id, id)
 );
 CREATE INDEX IF NOT EXISTS idx_bookmarks_book ON bookmarks(user_id, book_id);
+
+-- Book files live in Telegram; one row per <=18 MB part (Telegram bots can only download 20 MB/file).
+CREATE TABLE IF NOT EXISTS book_parts (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  book_id TEXT NOT NULL,
+  idx INTEGER NOT NULL,
+  file_id TEXT NOT NULL,
+  file_unique_id TEXT NOT NULL,
+  message_id INTEGER NOT NULL,
+  size INTEGER NOT NULL,
+  PRIMARY KEY (user_id, book_id, idx)
+);

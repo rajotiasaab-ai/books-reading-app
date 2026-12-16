@@ -25,14 +25,27 @@ export async function pushMeta(meta: BookMeta): Promise<void> {
   )
 }
 
+// Must match CHUNK_BYTES / MAX_PARTS in worker/telegram.ts (Telegram bots can only download 20 MB/file).
+const CHUNK_BYTES = 18 * 1024 * 1024
+const MAX_PARTS = 6
+export const MAX_SYNC_BYTES = CHUNK_BYTES * MAX_PARTS
+
+/** Upload in order, one part per request; the server marks the book complete after the last part. */
 export async function pushFile(id: string, file: File): Promise<void> {
-  await ok(
-    await fetch(`/api/books/${enc(id)}/file`, {
-      method: 'PUT',
-      headers: { 'Content-Type': file.type || 'application/octet-stream' },
-      body: file,
-    })
-  )
+  if (file.size > MAX_SYNC_BYTES) {
+    throw new Error(`"${file.name}" is over ${Math.floor(MAX_SYNC_BYTES / 1024 / 1024)} MB and can't be synced`)
+  }
+  const total = Math.max(1, Math.ceil(file.size / CHUNK_BYTES))
+  for (let part = 0; part < total; part++) {
+    const chunk = file.slice(part * CHUNK_BYTES, (part + 1) * CHUNK_BYTES)
+    await ok(
+      await fetch(`/api/books/${enc(id)}/file?part=${part}&total=${total}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: chunk,
+      })
+    )
+  }
 }
 
 export async function deleteCloudBook(id: string): Promise<void> {

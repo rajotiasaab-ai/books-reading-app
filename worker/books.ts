@@ -1,11 +1,18 @@
 import { getUser } from './auth'
 import { json, type Env } from './env'
 
-const MAX_FILE_BYTES = 100 * 1024 * 1024 // Workers request body limit
+import { CHUNK_BYTES, MAX_PARTS, deletePart, joinParts, telegramConfigured, uploadPart, type StoredPart } from './telegram'
+
 const MAX_META_BYTES = 16 * 1024
 
-function fileKey(userId: string, bookId: string): string {
-  return `${userId}/${bookId}`
+/** Remove a book's stored parts from both Telegram (best effort) and D1. */
+async function dropParts(env: Env, userId: string, bookId: string): Promise<void> {
+  const rows = await env.DB.prepare('SELECT message_id FROM book_parts WHERE user_id = ? AND book_id = ?')
+    .bind(userId, bookId)
+    .all<{ message_id: number }>()
+  await Promise.all(rows.results.map((r) => deletePart(env, r.message_id)))
+  await env.DB.prepare('DELETE FROM book_parts WHERE user_id = ? AND book_id = ?').bind(userId, bookId).run()
+  await env.DB.prepare('UPDATE books SET has_file = 0 WHERE user_id = ? AND id = ?').bind(userId, bookId).run()
 }
 
 function validId(id: string): boolean {
@@ -17,7 +24,7 @@ export async function handleBooks(request: Request, env: Env, url: URL): Promise
   if (method !== 'GET' && method !== 'HEAD' && request.headers.get('Origin') !== url.origin) {
     return json({ error: 'Bad origin' }, 403)
   }
-  if (!env.DB || !env.BOOKS) return json({ error: 'Storage not configured' }, 501)
+  if (!env.DB || !telegramConfigured(env)) return json({ error: 'Storage not configured' }, 501)
 
   const user = await getUser(request, env)
   if (!user) return json({ error: 'Not signed in' }, 401)
@@ -62,7 +69,7 @@ export async function handleBooks(request: Request, env: Env, url: URL): Promise
       return json({ ok: true })
     }
     if (method === 'DELETE') {
-      await env.BOOKS.delete(fileKey(user.id, id))
+      await dropParts(env, user.id, id)
       await env.DB.prepare('DELETE FROM books WHERE user_id = ? AND id = ?').bind(user.id, id).run()
       await env.DB.prepare('DELETE FROM bookmarks WHERE user_id = ? AND book_id = ?').bind(user.id, id).run()
       return json({ ok: true })
@@ -70,7 +77,8 @@ export async function handleBooks(request: Request, env: Env, url: URL): Promise
     return json({ error: 'Method not allowed' }, 405)
   }
 
-  // PUT|GET /api/books/:id/file
+  // PUT /api/books/:id/file?part=i&total=n   (one <=18 MB chunk per request)
+  // GET /api/books/:id/file                  (streams all parts back, joined)
   if (sub === 'file') {
     if (method === 'PUT') {
       const owned = await env.DB.prepare('SELECT 1 AS x FROM books WHERE user_id = ? AND id = ?')
@@ -78,24 +86,53 @@ export async function handleBooks(request: Request, env: Env, url: URL): Promise
         .first()
       if (!owned) return json({ error: 'Save book metadata first' }, 404)
 
+      const part = Number(url.searchParams.get('part'))
+      const total = Number(url.searchParams.get('total'))
+      if (!Number.isInteger(part) || !Number.isInteger(total) || total < 1 || total > MAX_PARTS || part < 0 || part >= total) {
+        return json({ error: `Invalid part (a book can have at most ${MAX_PARTS} parts)` }, 400)
+      }
       const len = Number(request.headers.get('Content-Length') ?? 0)
-      if (!len || len > MAX_FILE_BYTES) return json({ error: 'File too large (max 100 MB)' }, 413)
+      if (!len || len > CHUNK_BYTES) return json({ error: 'Chunk too large' }, 413)
 
-      await env.BOOKS.put(fileKey(user.id, id), request.body, {
-        httpMetadata: { contentType: request.headers.get('Content-Type') ?? 'application/octet-stream' },
-      })
-      await env.DB.prepare('UPDATE books SET has_file = 1 WHERE user_id = ? AND id = ?').bind(user.id, id).run()
-      return json({ ok: true })
+      const data = await request.arrayBuffer()
+      if (data.byteLength > CHUNK_BYTES) return json({ error: 'Chunk too large' }, 413)
+
+      // Starting a fresh upload: drop whatever was stored before for this book.
+      if (part === 0) await dropParts(env, user.id, id)
+
+      const stored = await uploadPart(env, data, part)
+      await env.DB.prepare(
+        `INSERT INTO book_parts (user_id, book_id, idx, file_id, file_unique_id, message_id, size)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (user_id, book_id, idx) DO UPDATE SET
+           file_id = excluded.file_id, file_unique_id = excluded.file_unique_id,
+           message_id = excluded.message_id, size = excluded.size`
+      )
+        .bind(user.id, id, part, stored.file_id, stored.file_unique_id, stored.message_id, stored.size)
+        .run()
+
+      const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM book_parts WHERE user_id = ? AND book_id = ?')
+        .bind(user.id, id)
+        .first<{ n: number }>()
+      const complete = count?.n === total
+      if (complete) {
+        await env.DB.prepare('UPDATE books SET has_file = 1 WHERE user_id = ? AND id = ?').bind(user.id, id).run()
+      }
+      return json({ ok: true, complete })
     }
     if (method === 'GET') {
-      const obj = await env.BOOKS.get(fileKey(user.id, id))
-      if (!obj) return json({ error: 'File not found' }, 404)
-      return new Response(obj.body, {
+      const rows = await env.DB.prepare(
+        'SELECT file_id, file_unique_id, message_id, size FROM book_parts WHERE user_id = ? AND book_id = ? ORDER BY idx'
+      )
+        .bind(user.id, id)
+        .all<StoredPart>()
+      if (rows.results.length === 0) return json({ error: 'File not found' }, 404)
+      const size = rows.results.reduce((n, p) => n + p.size, 0)
+      return new Response(joinParts(env, rows.results), {
         headers: {
-          'Content-Type': obj.httpMetadata?.contentType ?? 'application/octet-stream',
-          'Content-Length': String(obj.size),
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(size),
           'Cache-Control': 'private, no-store',
-          ETag: obj.httpEtag,
           'X-Content-Type-Options': 'nosniff',
         },
       })

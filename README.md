@@ -101,15 +101,21 @@ Without signing in, the app still works fully offline/local.
 1. **Database + storage**
    ```bash
    npx wrangler d1 create bookshelf          # paste the database_id into wrangler.toml
-   npx wrangler r2 bucket create bookshelf-files
    npm run db:init                           # creates the tables (worker/schema.sql)
    ```
 2. **Google sign-in** — Google Cloud Console → APIs & Services → Credentials →
    *Create OAuth client ID* → *Web application*.
    Add your site (e.g. `https://anoop.pages.dev`) and `http://localhost:8788` under
-   *Authorized JavaScript origins*. Put the client ID in `wrangler.toml` → `GOOGLE_CLIENT_ID`.
-3. **Deploy**: `npm run deploy`.
-4. **Passkeys**: sign in with Google once, open the account menu → *Add a passkey*.
+   *Authorized JavaScript origins*. Put the client ID in `wrangler.toml` → `GOOGLE_CLIENT_ID` (the client secret is not used).
+3. **File storage (Telegram)**: create a bot with @BotFather, create a private group or channel,
+   add the bot as an admin, then set two secrets:
+   ```bash
+   npx wrangler pages secret put TELEGRAM_BOT_TOKEN --project-name=anoop
+   npx wrangler pages secret put TELEGRAM_CHAT_ID   --project-name=anoop
+   ```
+   Books are stored as ≤18 MB parts (bots can only download 20 MB per file); max 108 MB per book.
+4. **Deploy**: `npm run deploy`.
+5. **Passkeys**: sign in with Google once, open the account menu → *Add a passkey*.
    From then on "Sign in with a passkey" works without Google.
 
 Local testing of accounts: `npm run db:init:local && npm run dev:full` (serves on :8788).
@@ -118,6 +124,6 @@ Plain `npm run dev` has no API, so the Sign in button is hidden there.
 ## 🔐 Privacy
 
 Signed out: files are read with the **browser File API** and stored only in **IndexedDB** on your device.  
-Signed in: your books and reading progress are stored in your own Cloudflare R2/D1, private to your account.
+Signed in: your books and reading progress are stored in your own Cloudflare D1 (index) and a private Telegram chat (files), private to your account in the app.
 Signing out clears the local copy on that device.
 
