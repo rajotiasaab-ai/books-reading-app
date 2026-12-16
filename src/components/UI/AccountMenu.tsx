@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Cloud, CloudOff, KeyRound, Loader2, LogOut, Trash2, X } from 'lucide-react'
 import { useAuthStore } from '../../store/authStore'
 import { useLibraryStore } from '../../store/libraryStore'
@@ -182,7 +183,8 @@ export default function AccountMenu() {
         <button onClick={() => setShowSignIn(true)} className="btn-primary text-sm">
           Sign in
         </button>
-        {showSignIn && <SignInModal onClose={() => setShowSignIn(false)} />}
+        {/* Portal: the navbar's backdrop-blur would otherwise become the containing block for `fixed`. */}
+        {showSignIn && createPortal(<SignInModal onClose={() => setShowSignIn(false)} />, document.body)}
       </>
     )
   }
