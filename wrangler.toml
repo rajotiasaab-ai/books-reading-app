@@ -7,7 +7,7 @@ pages_build_output_dir = "./dist"
 [[d1_databases]]
 binding = "DB"
 database_name = "bookshelf"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "03484aea-39d7-480a-89ea-e8eccff10e6e"
 
 # Book files. Create with: npx wrangler r2 bucket create bookshelf-files
 [[r2_buckets]]
